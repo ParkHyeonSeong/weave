@@ -1,6 +1,6 @@
 // frontend/library/filterSpec.test.js
 import { describe, it, expect } from 'vitest';
-import { evaluate } from './filterSpec';
+import { evaluate, matchesText } from './filterSpec';
 
 const CTX = { userId: 7, today: '2026-06-22' };
 const g = (c, op = 'AND', negate = false) => ({ type: 'group', op, negate, children: c });
@@ -21,4 +21,13 @@ describe('evaluate', () => {
   it('text strips html', () => expect(evaluate(task, g([c('text', 'contains', 'bug')]), CTX)).toBe(true));
   it('sprint empty', () => expect(evaluate(task, g([c('sprint', 'is_empty')]), CTX)).toBe(true));
   it('cf eq', () => expect(evaluate(task, g([c('cf:12', 'eq', 'red')]), CTX)).toBe(true));
+});
+
+// 보관함 검색창도 같은 text 규칙을 쓴다 — 보관함 목록 응답에는 설명이 없어 제목·번호만 본다.
+describe('matchesText (보관함 검색창)', () => {
+  const archived = { display_id: 'WV-123', title: 'Fix login' };
+  it('번호만', () => expect(matchesText(archived, '123')).toBe(true));
+  it('키-번호, 대소문자 무시', () => expect(matchesText(archived, 'wv-12')).toBe(true));
+  it('제목', () => expect(matchesText(archived, 'LOGIN')).toBe(true));
+  it('없는 번호', () => expect(matchesText(archived, '999')).toBe(false));
 });

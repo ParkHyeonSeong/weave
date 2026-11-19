@@ -26,6 +26,16 @@ async def _task(db, bid, uid, priority="high"):
         "VALUES (:b,:dn,'t','todo',:p,:u) RETURNING task_id"), {"b": bid, "dn": dn, "p": priority, "u": uid})).scalar_one()
 
 
+async def _numbered_task(db, bid, uid, dn):
+    return (await db.execute(text("INSERT INTO task (branch_id,display_number,title,status,priority,created_by) "
+        "VALUES (:b,:dn,'t','todo','medium',:u) RETURNING task_id"), {"b": bid, "dn": dn, "u": uid})).scalar_one()
+
+
+def _text_spec(v):
+    return {"type": "group", "op": "AND", "negate": False,
+            "children": [{"type": "cond", "field": "text", "op": "contains", "value": v, "negate": False}]}
+
+
 def _body(**kw):
     return SimpleNamespace(filter=kw.get("filter"), sort=kw.get("sort", []),
                            group_by=kw.get("group_by"), page=kw.get("page", 1),
@@ -40,6 +50,22 @@ async def test_query_branch_filters(db_session):
             "children": [{"type": "cond", "field": "priority", "op": "eq", "value": "high", "negate": False}]}
     res = await ctrl.query_branch(bid, _body(filter=spec), _req(uid), db_session)
     assert res["status"] is True and res["total"] == 1
+
+
+async def test_query_text_matches_task_number(db_session):
+    # text 조건은 태스크 번호(KEY-123)로도 찾는다 — 브랜치 검색창·저장 뷰·MCP query_tasks 공통.
+    # total(COUNT)·groups 쿼리는 branch를 조인하지 않으므로 키를 따로 찾는 식이 거기서도 돌아야 한다.
+    uid = await _user(db_session); bid = await _branch(db_session, uid, key="NUM")
+    for dn in (1, 2, 12):
+        await _numbered_task(db_session, bid, uid, dn)
+    res = await ctrl.query_branch(bid, _body(filter=_text_spec("12"), group_by="priority"), _req(uid), db_session)
+    assert res["status"] is True and res["total"] == 1
+    assert [i["display_id"] for i in res["items"]] == ["NUM-12"]
+    assert res["groups"] == [{"key": "medium", "count": 1}]
+    res = await ctrl.query_branch(bid, _body(filter=_text_spec("num-1")), _req(uid), db_session)
+    assert res["total"] == 2 and sorted(i["display_id"] for i in res["items"]) == ["NUM-1", "NUM-12"]
+    res = await ctrl.query_branch(bid, _body(filter=_text_spec("NUM-2")), _req(uid), db_session)
+    assert [i["display_id"] for i in res["items"]] == ["NUM-2"]
 
 
 async def test_query_branch_unknown_field(db_session):

@@ -345,7 +345,8 @@ async def query_tasks(
       cond:  {"type":"cond","field":"<key>","op":"<op>","value":<v>,"negate":false}
     fields: status, status_category, priority, task_type, label, epic, sprint,
       assignee ("$me"; for unassigned use op "is_empty"), created_by, due_date, start_date, created_at,
-      updated_at, text, has_subtasks, is_top_level, cf:<custom_field_id>.
+      updated_at, text (title/description or task ID like "WV-12"), has_subtasks, is_top_level,
+      cf:<custom_field_id>.
     ops: eq, in, is_empty, lt/lte/gt/gte, between, contains. Use negate for NOT.
     date tokens: "$today", "$today+7d". sort: [{"field","dir":"asc|desc"}].
     group_by (server-aggregated 'groups'): status/priority/task_type/epic/sprint only;

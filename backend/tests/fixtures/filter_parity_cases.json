@@ -28,5 +28,25 @@
   {"name": "cf_missing_in", "ctx": {"userId": 7, "today": "2026-06-22"},
    "task": {"assignees": [], "labels": [], "custom_fields": {}},
    "spec": {"type": "group", "op": "AND", "negate": false, "children": [
-     {"type": "cond", "field": "cf:9", "op": "in", "value": ["a", "b"], "negate": false}]}, "expected": false}
+     {"type": "cond", "field": "cf:9", "op": "in", "value": ["a", "b"], "negate": false}]}, "expected": false},
+  {"name": "text_task_number", "ctx": {"userId": 7, "today": "2026-06-22"},
+   "task": {"display_id": "WV-123", "title": "Fix login", "description": "<p>session expired</p>", "assignees": [], "labels": [], "custom_fields": {}},
+   "spec": {"type": "group", "op": "AND", "negate": false, "children": [
+     {"type": "cond", "field": "text", "op": "contains", "value": "123", "negate": false}]}, "expected": true},
+  {"name": "text_task_id_case_insensitive", "ctx": {"userId": 7, "today": "2026-06-22"},
+   "task": {"display_id": "WV-123", "title": "Fix login", "description": "<p>session expired</p>", "assignees": [], "labels": [], "custom_fields": {}},
+   "spec": {"type": "group", "op": "AND", "negate": false, "children": [
+     {"type": "cond", "field": "text", "op": "contains", "value": "wv-12", "negate": false}]}, "expected": true},
+  {"name": "text_task_number_absent", "ctx": {"userId": 7, "today": "2026-06-22"},
+   "task": {"display_id": "WV-123", "title": "Fix login", "description": "<p>session expired</p>", "assignees": [], "labels": [], "custom_fields": {}},
+   "spec": {"type": "group", "op": "AND", "negate": false, "children": [
+     {"type": "cond", "field": "text", "op": "contains", "value": "999", "negate": false}]}, "expected": false},
+  {"name": "text_not_across_task_id_and_title", "ctx": {"userId": 7, "today": "2026-06-22"},
+   "task": {"display_id": "WV-123", "title": "Fix login", "description": "<p>session expired</p>", "assignees": [], "labels": [], "custom_fields": {}},
+   "spec": {"type": "group", "op": "AND", "negate": false, "children": [
+     {"type": "cond", "field": "text", "op": "contains", "value": "123 fix", "negate": false}]}, "expected": false},
+  {"name": "text_title_without_task_id", "ctx": {"userId": 7, "today": "2026-06-22"},
+   "task": {"title": "Fix login", "assignees": [], "labels": [], "custom_fields": {}},
+   "spec": {"type": "group", "op": "AND", "negate": false, "children": [
+     {"type": "cond", "field": "text", "op": "contains", "value": "login", "negate": false}]}, "expected": true}
 ]

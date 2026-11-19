@@ -117,9 +117,13 @@ def _exists_category(op, value, params, counter):
 
 def _text(op, value, params, counter):
     k = _key(counter); params[k] = f"%{_like_escape(value)}%"  # text는 contains만(eq 제외), 리터럴 부분문자열
-    # 054 인덱스 식과 글자 그대로 동일해야 함
+    # 제목·설명은 054 인덱스 식과 글자 그대로 동일해야 함.
+    # 태스크 번호(KEY-123)도 찾는다(/t 검색 search_for_chat과 같은 규칙). 개수·그룹 쿼리는 branch를
+    # 조인하지 않으므로 키는 t.branch_id로 따로 찾는다.
     return (f"(t.title ILIKE :{k} ESCAPE '\\' "
-            f"OR regexp_replace(t.description, '<[^>]+>', ' ', 'g') ILIKE :{k} ESCAPE '\\')")
+            f"OR regexp_replace(t.description, '<[^>]+>', ' ', 'g') ILIKE :{k} ESCAPE '\\' "
+            f"OR EXISTS (SELECT 1 FROM branch tb WHERE tb.branch_id = t.branch_id "
+            f"AND (tb.key || '-' || t.display_number::text) ILIKE :{k} ESCAPE '\\'))")
 
 
 def _custom(field, op, value, params, counter):

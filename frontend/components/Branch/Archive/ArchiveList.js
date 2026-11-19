@@ -5,6 +5,7 @@ import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import Avatar from '@/components/common/Avatar';
 import TaskFilterBar from '../TaskFilterBar';
 import { entityTintStyle } from '@/library/entityTint';
+import { matchesText } from '@/library/filterSpec';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useTranslation } from 'react-i18next';
 
@@ -55,7 +56,7 @@ export default function ArchiveList({ branchId, branchKey, taskTypes, workflowSt
   };
 
   const filterTasks = (list) => list.filter((t) => {
-    if (searchQuery && !t.title.toLowerCase().includes(searchQuery.toLowerCase())) return false;
+    if (searchQuery && !matchesText(t, searchQuery)) return false; // 제목·태스크 번호(브랜치 검색창과 같은 규칙)
     if (selectedUserIds.size > 0) {
       const taskUserIds = (t.assignees || []).map((a) => a.user_id);
       if (selectedUserIds.has(0) && taskUserIds.length === 0) return true;

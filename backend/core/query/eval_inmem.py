@@ -63,9 +63,13 @@ def _cond(task, node, ctx):
     if field == "is_top_level":
         top = task.get("parent_task_id") is None
         return top if value else not top
-    if field == "text":
+    if field == "text":  # text는 contains만
+        q = str(value).lower()
+        # 태스크 번호(KEY-123)는 "제목 설명"과 따로 본다 — SQL이 열마다 따로 ILIKE를 하므로(JS matchesText와 같은 규칙)
+        if q in (task.get("display_id") or "").lower():
+            return True
         hay = f"{task.get('title') or ''} {_strip(task.get('description'))}".lower()
-        return str(value).lower() in hay  # text는 contains만
+        return q in hay
     if field.startswith("cf:"):
         raw = _cf_text((task.get("custom_fields") or {}).get(field[3:]))
         if op == "is_empty":

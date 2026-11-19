@@ -65,6 +65,8 @@ async def test_docstring_contract():
         if name in ("create_task", "update_task"):
             continue
         assert "kept as plain links" in (tools[name].description or ""), name
+    # query_tasks text 필드는 태스크 번호로도 찾는다(백엔드 task.query와 같은 규칙)
+    assert "task ID" in (tools["query_tasks"].description or "")
     # 읽기 도구: format 파라미터 문서화
     for name in ["get_task", "list_task_comments", "get_task_issue", "get_canvas_page"]:
         assert '"markdown"' in (tools[name].description or ""), name

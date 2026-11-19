@@ -54,6 +54,17 @@ function cfText(raw) {
   return String(raw);
 }
 
+/**
+ * text 조건(브랜치 검색창·고급 필터 '텍스트'·저장 뷰)의 한 가지 규칙 — 보관함 검색창도 이걸 쓴다.
+ * 태스크 번호(display_id, 'KEY-123')는 "제목 설명"과 **따로** 본다: SQL(filter_builder._text)이 열마다
+ * 따로 ILIKE를 하므로 이렇게 해야 '123 fix'처럼 번호와 제목에 걸친 검색어가 브라우저·서버에서 같게 안 맞는다.
+ */
+export function matchesText(task, query) {
+  const q = String(query).toLowerCase();
+  if ((task.display_id || '').toLowerCase().includes(q)) return true;
+  return `${task.title || ''} ${strip(task.description)}`.toLowerCase().includes(q);
+}
+
 function evalCond(task, node, ctx) {
   const { field, op, value } = node;
   if (field === 'assignee') {
@@ -74,10 +85,7 @@ function evalCond(task, node, ctx) {
     const top = task.parent_task_id == null;
     return value ? top : !top;
   }
-  if (field === 'text') {
-    const hay = `${task.title || ''} ${strip(task.description)}`.toLowerCase();
-    return hay.includes(String(value).toLowerCase());  // text는 contains만
-  }
+  if (field === 'text') return matchesText(task, value);  // text는 contains만
   if (field.startsWith('cf:')) {
     const raw = cfText((task.custom_fields || {})[field.slice(3)]);
     if (op === 'is_empty') return raw == null;

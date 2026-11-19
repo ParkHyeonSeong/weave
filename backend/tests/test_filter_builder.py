@@ -41,6 +41,14 @@ def test_text_matches_054_expression():
     assert "t.title ILIKE" in sql
     assert "regexp_replace(t.description, '<[^>]+>', ' ', 'g') ILIKE" in sql
 
+def test_text_matches_task_id_via_branch_key():
+    # 태스크 번호(KEY-123)로도 찾는다(/t 검색과 같은 규칙). 개수·그룹 쿼리는 branch를 조인하지 않으므로
+    # 키는 t.branch_id로 따로 찾는다. 제목·설명 식(054 인덱스)은 그대로다.
+    sql, p = build_where(_g(_c("text", "contains", "wv-12")), CTX)
+    assert "tb.branch_id = t.branch_id" in sql
+    assert "(tb.key || '-' || t.display_number::text) ILIKE :p0 ESCAPE" in sql
+    assert p == {"p0": "%wv-12%"}
+
 def test_status_category_exists():
     sql, _ = build_where(_g(_c("status_category", "in", ["done"])), CTX)
     assert "workflow_status" in sql and "ws.category IN" in sql
