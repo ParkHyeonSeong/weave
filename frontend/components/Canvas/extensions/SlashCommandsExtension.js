@@ -52,15 +52,21 @@ const SlashCommandsExtension = Extension.create({
           apply(tr, prev, _oldState, newState) {
             const meta = tr.getMeta(slashCommandPluginKey);
             if (meta) return meta;
-            if (!prev.active || !tr.docChanged) return prev;
+            if (!(prev.active || prev.hidden) || !tr.docChanged) return prev;
             // 타이핑·undo·붙여넣기·원격편집 등 모든 문서 변경에서 슬래시 토큰 재검증
             // (handleTextInput를 안 거치는 undo도 여기서 닫힘 처리됨)
             const token = mapTokenBeforeCursor(prev.from, tr, newState);
-            if (token && /^\/\S*$/.test(token.text) && filterSlashCommands(token.text, enabled).length > 0) {
-              if (prev.query === token.text && prev.from === token.from) return prev;
-              return { ...prev, from: token.from, query: token.text, index: prev.query === token.text ? prev.index : 0 };
+            if (!token || !/^\/\S*$/.test(token.text)) return OFF;
+            if (filterSlashCommands(token.text, enabled).length === 0) {
+              // 맞는 명령이 없으면 끄지 않고 숨긴다('/ㅅ' 같은 오타). 같은 '/' 단어가 다시 맞으면
+              // 아래에서 되살린다. 숨긴 상태는 active=false — 태스크 설명 blur 저장·원문 모드는
+              // active로 "메뉴가 열려 있다"를 판단하므로 숨긴 메뉴를 열린 것으로 치면 안 된다.
+              if (prev.hidden && prev.query === token.text && prev.from === token.from) return prev;
+              return { ...OFF, hidden: true, from: token.from, query: token.text };
             }
-            return OFF;
+            if (prev.active && prev.query === token.text && prev.from === token.from) return prev;
+            const keepIndex = prev.active && prev.query === token.text;
+            return { active: true, from: token.from, query: token.text, index: keepIndex ? prev.index : 0 };
           },
         },
         props: {
