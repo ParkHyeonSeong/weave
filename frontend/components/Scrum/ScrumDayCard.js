@@ -19,6 +19,23 @@ const PIN_RECAP = { recap: true };
 // 가져오기가 넣은 트랜잭션 표시. 안내 띠는 이 표시가 없는 첫 변경(사용자가 고침·되돌림)에서 닫힌다.
 const CARRY_META = 'scrumCarryOver';
 
+// 가져오기 범위: 읽을 전날 칸(행, 이 순서로 이어 붙인다)과 안내 띠의 '무엇을' 문구
+const CARRY_SCOPES = {
+  plan: { rows: ['plan'], what: 'scrum.carry.what.plan' },
+  both: { rows: ['plan', 'gap'], what: 'scrum.carry.what.both' },
+  recap: { rows: ['gap'], what: 'scrum.carry.what.recap' },
+};
+
+// 전날 할 일·리캡이 둘 다 있을 때만 고르게 한다. 하나뿐이면 같은 일을 하는 버튼 두 개 대신 그 하나만.
+function carryChoices(prevPlan, prevRecap) {
+  if (prevPlan && prevRecap) {
+    return [{ scope: 'both', label: 'scrum.carry.copyBoth' }, { scope: 'plan', label: 'scrum.carry.copyOnlyPlan' }];
+  }
+  if (prevPlan) return [{ scope: 'plan', label: 'scrum.carry.copyPlan' }];
+  if (prevRecap) return [{ scope: 'recap', label: 'scrum.carry.copyRecap' }];
+  return [];
+}
+
 // '쓰기'로 연 칸이면 편집기가 생기자마자 포커스를 넘긴다(누른 버튼은 사라지므로).
 function focusIfRequested(requestRef, pane, editor) {
   if (!editor || editor.isDestroyed || requestRef.current !== pane) return;
@@ -72,7 +89,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
 
   const focusRequest = useRef(null);   // 'plan' | 'recap' | null
   const [planEditor, setPlanEditor] = useState(null);
-  const [notice, setNotice] = useState(null);   // 가져온 뒤 안내 띠: { day, editor, message, count, undoable }
+  const [notice, setNotice] = useState(null);   // 가져온 뒤 안내 띠: { day, editor, scope, message, count, undoable }
   const onPlanEditor = useCallback((editor) => {
     setPlanEditor(editor);
     // 안내 띠는 가져오기를 받은 편집기에 묶인다 — 칸이 접히거나 새로 만들어지면 되돌릴 기록도 없으니 닫는다
@@ -88,29 +105,34 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
 
   // 내 빈 할 일에만 가져온다. 월요일은 지난주 금요일, 화~금은 같은 주의 전날이다.
   // 첫 동기화 전에는 이날 할 일이 정말 빈지 모르므로 보이지 않는다(서버 내용과 겹쳐 넣지 않게).
-  // 전날 칸(${나}:${요일-1}:plan)은 읽기만 하고, 쓰기는 이날 할 일 편집기의 트랜잭션 하나로만 한다.
-  const canCarry = synced && isMe && !hasPlan && (dayIdx === 0
-    ? previousFriday?.status === 'ready' && jsonHasContent(previousFriday.doc)
-    : cellHasContent(ydoc, weekCellKey(userId, dayIdx - 1, 'plan')));
+  // 전날 칸(${나}:${요일-1}:plan|gap)은 읽기만 하고, 쓰기는 이날 할 일 편집기의 트랜잭션 하나로만 한다.
+  // 월요일 원본은 ScrumDayView가 읽어 준 JSON(doc=할 일, recapDoc=리캡) — 같은 주에 없는 '전날' 칸 키를 만들지 않는다.
+  const fridayRow = (row) => (row === 'plan' ? previousFriday?.doc : previousFriday?.recapDoc);
+  const prevHas = (row) => (dayIdx === 0
+    ? previousFriday?.status === 'ready' && jsonHasContent(fridayRow(row))
+    : cellHasContent(ydoc, weekCellKey(userId, dayIdx - 1, row)));
+  const choices = synced && isMe && !hasPlan ? carryChoices(prevHas('plan'), prevHas('gap')) : [];
   const prevDayName = dayIdx === 0
     ? t('scrum.carry.previousFriday', { date: previousFriday?.dateLabel })
     : t(WEEKDAY_LONG_KEYS[dayIdx - 1]);
   const fridayPending = synced && isMe && !hasPlan && dayIdx === 0
     && ['loading', 'error'].includes(previousFriday?.status);
-  const [carryRequest, setCarryRequest] = useState(null);   // { day } — 그날 할 일 편집기가 준비되면 가져온다
+  const [carryRequest, setCarryRequest] = useState(null);   // { day, scope } — 그날 할 일 편집기가 준비되면 가져온다
   const carrying = useRef(false);                           // 상태를 묻는 중 — 여러 번 눌러도 한 번만 가져온다
 
-  const carryOver = async (editor) => {
+  const carryOver = async (editor, scope) => {
     if (carrying.current) return;
     carrying.current = true;
     try {
-      const source = dayIdx === 0 ? previousFriday.doc
-        : yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment(weekCellKey(userId, dayIdx - 1, 'plan')));
+      // 고른 범위의 전날 칸을 할 일 → 리캡 순서로 이어 붙인 한 문서. 끝난 항목 빼기는 두 칸에 똑같이 적용된다.
+      const read = (row) => (dayIdx === 0 ? fridayRow(row)
+        : yXmlFragmentToProsemirrorJSON(ydoc.getXmlFragment(weekCellKey(userId, dayIdx - 1, row))));
+      const source = { type: 'doc', content: CARRY_SCOPES[scope].rows.flatMap((row) => read(row)?.content ?? []) };
       const { doc, removed, failed } = await readCarryOver(source);
       // 묻는 사이 편집기가 사라졌거나(접기·요일 이동) 칸에 누가 이미 썼으면 덮어쓰지 않는다
       if (!editor || editor.isDestroyed || cellHasContent(ydoc, planKey)) return;
-      if (!jsonHasContent(doc)) {   // 전부 끝났다 — 빈 문서는 넣지 않고, 띠가 버튼 자리를 대신하니 포커스는 빈 칸으로
-        setNotice({ day: dayIdx, editor, message: 'scrum.carry.nothing', undoable: false });
+      if (!jsonHasContent(doc)) {   // 전부 끝났다 — 빈 문서는 넣지 않는다. 누른 버튼은 사라지니(아래 shownChoices) 포커스는 빈 칸으로
+        setNotice({ day: dayIdx, editor, scope, message: 'scrum.carry.nothing', undoable: false });
         editor.commands.focus('end');
         return;
       }
@@ -123,7 +145,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
       // 방금 물은 태스크 상태는 30초 캐시가 내주므로 새 요청이 없고, 문서를 바꾸지 않아 띠도 닫히지 않는다.
       if (editor && !editor.isDestroyed) hydrateEditor(editor);
       setNotice({
-        day: dayIdx, editor, undoable: true, count: removed,
+        day: dayIdx, editor, scope, undoable: true, count: removed,
         message: failed ? 'scrum.carry.doneUnknown' : removed ? 'scrum.carry.doneRemoved' : 'scrum.carry.done',
       });
     } catch {
@@ -135,10 +157,10 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
   };
 
   // 할 일 칸이 접혀 있으면(리캡만 있음) 칸을 먼저 연다 — 편집기는 마운트 뒤 onEditor로 오므로 그때 가져온다.
-  const requestCarry = () => {
+  const requestCarry = (scope) => {
     if (carrying.current) return;
     if (!showPlan) openPane('plan');
-    setCarryRequest({ day: dayIdx });
+    setCarryRequest({ day: dayIdx, scope });
   };
   // carryOver는 매 렌더 새로 만들어지지만 이 렌더의 값(요일·키)을 쓰면 되므로 deps에 넣지 않는다
   useEffect(() => {
@@ -146,11 +168,15 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
     if (carryRequest.day !== dayIdx) { setCarryRequest(null); return; }   // 그새 요일이 바뀌었으면 버린다
     if (!planEditor || planEditor.isDestroyed) return;                     // 편집기를 기다린다
     setCarryRequest(null);
-    carryOver(planEditor);
+    carryOver(planEditor, carryRequest.scope);
   }, [carryRequest, dayIdx, planEditor]);
 
   // 띠는 이 요일, 지금의 할 일 편집기에 넣은 가져오기에만 보인다
   const activeNotice = notice && notice.day === dayIdx && notice.editor === planEditor ? notice : null;
+  // 빈 결과 띠 아래에는 아직 해 볼 수 있는 범위만 남긴다 — 방금 빈 범위의 칸에 다 들어 있는 선택지는 다시 눌러도 빈다.
+  // '할 일만'이 비었으면 '할 일·리캡'이 남고, '할 일·리캡'이나 하나뿐인 버튼이 비었으면 남는 것이 없다.
+  const emptyRows = activeNotice && !activeNotice.undoable ? CARRY_SCOPES[activeNotice.scope].rows : [];
+  const shownChoices = choices.filter(({ scope }) => !CARRY_SCOPES[scope].rows.every((row) => emptyRows.includes(row)));
   useEffect(() => {
     const editor = activeNotice?.editor;
     if (!editor || editor.isDestroyed) return undefined;
@@ -177,18 +203,24 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
       {t(pane === 'plan' ? 'scrum.grid.rowPlan' : 'scrum.grid.rowRecap')}
     </span>
   );
-  const carryButton = canCarry && (
-    <button type="button" className="ScrumDayCard__CarryBtn" onClick={requestCarry}>
-      <Copy size={14} />
-      {t('scrum.carry.button', { day: prevDayName })}
-    </button>
+  // 이름은 짧게 — 어느 날 것인지는 버튼 옆 안내(carryHint)와 가져온 뒤 띠가 말한다
+  const carryButtons = shownChoices.length > 0 && (
+    <span className="ScrumDayCard__CarryBtns">
+      {shownChoices.map(({ scope, label }) => (
+        <button key={scope} type="button" className="ScrumDayCard__CarryBtn" onClick={() => requestCarry(scope)}>
+          <Copy size={13} />
+          {t(label)}
+        </button>
+      ))}
+    </span>
   );
+  const carryHint = <span className="ScrumDayCard__CarryHint">{t('scrum.carry.hint', { day: prevDayName })}</span>;
   const slimRow = (pane) => (
     <div className="ScrumDayCard__Slim">
       {paneLabel(pane)}
       {synced && <span className="ScrumDayCard__SlimNote">{t(pane === 'plan' ? 'scrum.day.noPlan' : 'scrum.day.noRecap')}</span>}
-      {/* 리캡만 있을 때: 할 일 쓰기 행 안에서 가져온다(누르면 할 일 칸이 열린다) */}
-      {pane === 'plan' && carryButton}
+      {/* 리캡만 있을 때: 할 일 쓰기 행 안에서 가져온다(누르면 할 일 칸이 열린다). 어느 날 것인지 안내도 버튼 옆에 */}
+      {pane === 'plan' && carryButtons && <>{carryButtons}{carryHint}</>}
       {isMe && (
         <button type="button" className="ScrumDayCard__Write" onClick={() => openPane(pane)}>
           <Plus size={13} />
@@ -248,7 +280,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
                 ? <Check size={15} className="ScrumDayCard__CarriedIcon" />
                 : <Info size={15} className="ScrumDayCard__CarriedIcon" />}
               <span className="ScrumDayCard__CarriedText">
-                {t(activeNotice.message, { day: prevDayName, count: activeNotice.count })}
+                {t(activeNotice.message, { day: prevDayName, count: activeNotice.count, what: t(CARRY_SCOPES[activeNotice.scope].what) })}
               </span>
               {activeNotice.undoable && (
                 <button type="button" className="ScrumDayCard__Undo" onClick={undoCarry}>
@@ -258,11 +290,12 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
               )}
             </div>
           )}
-          {/* 할 일 칸이 보이면(둘 다 비었거나 할 일 칸을 연 뒤) 빈 할 일 칸 위에서 가져온다. 띠가 떠 있으면 띠가 대신한다 */}
-          {showPlan && carryButton && !activeNotice && (
+          {/* 할 일 칸이 보이면(둘 다 비었거나 할 일 칸을 연 뒤) 빈 할 일 칸 위에서 가져온다.
+              넣은 뒤(되돌리기 띠)에는 띠가 대신하고, 빈 결과 띠 아래에는 남은 범위만 둔다 */}
+          {showPlan && carryButtons && !activeNotice?.undoable && (
             <div className="ScrumDayCard__Carry">
-              {carryButton}
-              <span className="ScrumDayCard__CarryHint">{t('scrum.carry.hint')}</span>
+              {carryButtons}
+              {carryHint}
             </div>
           )}
           {!showPlan && showRecap && slimRow('plan')}

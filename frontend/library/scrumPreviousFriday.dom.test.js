@@ -17,10 +17,14 @@ vi.mock('y-websocket', () => ({ WebsocketProvider: class {
   off(event) { this.handlers.delete(event); }
   connect() {}
   destroy() { this.closed = true; }
-  sync(text) {
-    const p = new Y.XmlElement('paragraph');
-    this.doc.getXmlFragment('7:4:plan').insert(0, [p]);
-    p.insert(0, [new Y.XmlText(text)]);
+  // 금요일(4) 내 할 일 칸, recapText가 있으면 리캡(gap) 칸에도 문단 하나를 쓴 뒤 동기화를 알린다
+  sync(text, recapText) {
+    for (const [key, value] of [['7:4:plan', text], ['7:4:gap', recapText]]) {
+      if (value === undefined) continue;
+      const p = new Y.XmlElement('paragraph');
+      this.doc.getXmlFragment(key).insert(0, [p]);
+      p.insert(0, [new Y.XmlText(value)]);
+    }
     this.handlers.get('sync')?.(true);
   }
 } }));
@@ -44,10 +48,12 @@ it('연초 월요일은 이전 ISO 연도의 금요일을 동기화한 뒤 서�
   expect(network.get.mock.calls[0][0]).toBe('/scrum/1/weeks/2026/53');
   const provider = network.providers[0];
   expect(provider.room).toBe('53');
-  provider.sync('금요일 할 일');
+  provider.sync('금요일 할 일', '금요일 리캡');
   const source = await reading;
   expect(source.date).toBe('2027-01-01');
   expect(source.doc).toEqual({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '금요일 할 일' }] }] });
+  // 같은 연결에서 금요일 리캡(gap) 칸도 서식 문서로 읽는다
+  expect(source.recapDoc).toEqual({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '금요일 리캡' }] }] });
   expect(provider.closed).toBe(true);
 });
 
@@ -64,6 +70,7 @@ it('주를 바꾸면 앞 주의 조회를 취소하고 새 주의 금요일만 �
   expect(result.status).toBe('ready');
   expect(result.date).toBe('2026-11-13');
   expect(JSON.stringify(result.doc)).toContain('새로 고른 주의 이전 금요일');
+  expect(result.recapDoc).toEqual({ type: 'doc', content: [] });   // 리캡을 안 쓴 금요일은 빈 문서(오류 아님)
   render({ enabled: false });
   expect(result.status).toBe('idle');
 });

@@ -58,7 +58,12 @@ vi.mock('@/components/Scrum/ScrumCell', async () => {
 });
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal()),
-  useTranslation: () => ({ t: (key) => key, i18n: { language: 'ko' } }),
+  // 안내 띠는 '무엇을'(what)을 키 뒤에 붙인다 — 어느 범위(할 일·할 일+리캡·리캡)로 가져왔는지 문구로 본다.
+  // 가져오기 안내 줄(what 없이 day만 받는 문구)은 어느 날 것인지(@day)를 붙인다 — 화~금 전날·월요일 지난주 금요일을 본다.
+  useTranslation: () => ({
+    t: (key, opts) => (opts?.what ? `${key}:${opts.what}` : opts?.day ? `${key}@${opts.day}` : key),
+    i18n: { language: 'ko' },
+  }),
 }));
 vi.mock('@/library/_axios', () => ({ getBaseURL: () => '' }));
 vi.mock('@/library/refHydration', () => refs);
@@ -262,11 +267,11 @@ describe('첫 동기화 전', () => {
   it('전날 할 일 가져오기 버튼은 동기화 뒤에만 — 그 전에는 이날 할 일이 정말 빈지 모른다', () => {
     write(doc, '7:1:plan', '로그인 버그 수정');
     renderCard({ isMe: true, synced: false });
-    expect(button('scrum.carry.button')).toBeUndefined();
+    expect(button('scrum.carry.copyPlan')).toBeUndefined();
     const plan = cell(PLAN);
 
     renderCard({ isMe: true });
-    expect(button('scrum.carry.button')).toBeDefined();
+    expect(button('scrum.carry.copyPlan')).toBeDefined();
     expect(cell(PLAN)).toBe(plan);                   // 버튼 줄이 생겨도 할 일 칸은 같은 노드
   });
 });
@@ -274,7 +279,12 @@ describe('첫 동기화 전', () => {
 // 전날 할 일 가져오기(스펙 §6.4·§8). 선택한 날은 수요일(2), 전날은 화요일(1).
 describe('전날 할 일 가져오기', () => {
   const PREV = '7:1:plan';
-  const carryButton = () => button('scrum.carry.button');
+  const PREV_RECAP = '7:1:gap';
+  // 전날 할 일만 있을 때의 버튼 하나
+  const carryButton = () => button('scrum.carry.copyPlan');
+  // 보이는 가져오기 버튼의 글자(키) 목록 — 어느 버튼이 어떤 순서로 보이는지
+  const carryLabels = () => [...container.querySelectorAll('.ScrumDayCard__CarryBtn')].map((b) => b.textContent);
+  const paragraphDoc = (text) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
   const band = () => container.querySelector('[role="status"]');
   const notice = () => container.querySelector('.ScrumDayCard__CarriedText')?.textContent ?? null;
   // 상태 조회(가짜 Promise) 뒤의 이어지는 작업까지 끝낸다
@@ -347,6 +357,124 @@ describe('전날 할 일 가져오기', () => {
     expect(carryButton()).toBeUndefined();
   });
 
+  it('전날 할 일·리캡이 둘 다 있으면 "할 일·리캡"·"할 일만" 두 버튼, 하나만 있으면 그 하나', () => {
+    write(doc, PREV, '로그인 버그 수정');
+    renderCard({ isMe: true });
+    expect(carryLabels()).toEqual(['scrum.carry.copyPlan']);
+
+    write(doc, PREV_RECAP, '오후에 들어온 배포 요청');
+    renderCard({ isMe: true });
+    expect(carryLabels()).toEqual(['scrum.carry.copyBoth', 'scrum.carry.copyOnlyPlan']);
+  });
+
+  it('전날 리캡만 있으면 "리캡 가져오기" 하나 — 리캡을 오늘 할 일 칸에 넣는다', async () => {
+    write(doc, PREV_RECAP, '오후에 들어온 배포 요청');
+    renderCard({ isMe: true });
+    expect(carryLabels()).toEqual(['scrum.carry.copyRecap']);
+
+    act(() => { button('scrum.carry.copyRecap').click(); });
+    await settle();
+    const { runs } = cells.editors.get(PLAN);
+    expect(runs).toHaveLength(1);
+    expect(JSON.stringify(runs[0].content)).toContain('오후에 들어온 배포 요청');
+    expect(notice()).toBe('scrum.carry.done:scrum.carry.what.recap');
+  });
+
+  it('할 일·리캡 가져오기는 할 일 다음에 리캡을 이어 한 번에 넣고, 끝난 항목은 둘 다에서 뺀다', async () => {
+    writeList(doc, PREV, [{ taskId: 11 }, { text: '회의록 정리' }]);
+    writeList(doc, PREV_RECAP, [{ taskId: 12 }, { text: '배포 요청 대응' }]);
+    refs.resolveTaskCategories.mockResolvedValue({ categoryById: { 11: 'in_progress', 12: 'done' }, failed: false });
+    renderCard({ isMe: true });
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+
+    expect(refs.resolveTaskCategories).toHaveBeenCalledWith([11, 12]);   // 두 칸의 칩을 한 번에 묻는다
+    const { runs } = cells.editors.get(PLAN);
+    expect(runs).toHaveLength(1);                                        // 한 트랜잭션 — 되돌리기 한 번
+    const blocks = runs[0].content.content;
+    expect(blocks).toHaveLength(2);
+    expect(JSON.stringify(blocks[0])).toContain('회의록 정리');          // 할 일 먼저
+    expect(JSON.stringify(blocks[1])).toContain('배포 요청 대응');       // 그 아래 리캡
+    expect(collectTaskIds(runs[0].content)).toEqual([11]);               // 리캡의 끝난 칩(12)도 뺐다
+    expect(notice()).toBe('scrum.carry.doneRemoved:scrum.carry.what.both');
+    expect(doc.getXmlFragment(PREV_RECAP).length).toBe(1);               // 전날 리캡 칸은 그대로
+  });
+
+  it('할 일만 가져오기는 전날 리캡을 넣지 않는다', async () => {
+    write(doc, PREV, '로그인 버그 수정');
+    write(doc, PREV_RECAP, '오후에 들어온 배포 요청');
+    renderCard({ isMe: true });
+    act(() => { button('scrum.carry.copyOnlyPlan').click(); });
+    await settle();
+    const text = JSON.stringify(cells.editors.get(PLAN).runs[0].content);
+    expect(text).toContain('로그인 버그 수정');
+    expect(text).not.toContain('오후에 들어온 배포 요청');
+    expect(notice()).toBe('scrum.carry.done:scrum.carry.what.plan');
+  });
+
+  it('월요일은 지난주 금요일의 할 일·리캡으로 같은 규칙을 따른다', async () => {
+    const friday = (extra) => ({ status: 'ready', dateLabel: '11/6', ...extra });
+    renderCard({ isMe: true, dayIdx: 0, previousFriday: friday({ doc: paragraphDoc('금요일 할 일'), recapDoc: { type: 'doc', content: [] } }) });
+    expect(carryLabels()).toEqual(['scrum.carry.copyPlan']);
+    renderCard({ isMe: true, dayIdx: 0, previousFriday: friday({ doc: { type: 'doc', content: [] }, recapDoc: paragraphDoc('금요일 리캡') }) });
+    expect(carryLabels()).toEqual(['scrum.carry.copyRecap']);
+
+    renderCard({ isMe: true, dayIdx: 0, previousFriday: friday({ doc: paragraphDoc('금요일 할 일'), recapDoc: paragraphDoc('금요일 리캡') }) });
+    expect(carryLabels()).toEqual(['scrum.carry.copyBoth', 'scrum.carry.copyOnlyPlan']);
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+    const text = JSON.stringify(cells.editors.get('7:0:plan').runs[0].content);
+    expect(text.indexOf('금요일 할 일')).toBeGreaterThan(-1);
+    expect(text.indexOf('금요일 리캡')).toBeGreaterThan(text.indexOf('금요일 할 일'));
+    expect(doc.share.has('7:-1:gap')).toBe(false);   // 월요일엔 같은 주의 '전날' 칸을 만들지 않는다
+  });
+
+  it('오늘 리캡만 쓴 날엔 두 버튼이 할 일 쓰기 행 안에 있고, 누르면 할 일 칸을 열어 고른 범위로 넣는다', async () => {
+    write(doc, PREV, '로그인 버그 수정');
+    write(doc, PREV_RECAP, '오후에 들어온 배포 요청');
+    write(doc, RECAP, '오늘 리캡');
+    renderCard({ isMe: true });
+    expect(cell(PLAN)).toBeNull();
+    const row = container.querySelector('.ScrumDayCard__Slim');
+    expect(row.textContent).toContain('scrum.day.writePlan');
+    expect([...row.querySelectorAll('.ScrumDayCard__CarryBtn')].map((b) => b.textContent))
+      .toEqual(['scrum.carry.copyBoth', 'scrum.carry.copyOnlyPlan']);
+
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+    expect(cell(PLAN)).not.toBeNull();
+    const text = JSON.stringify(cells.editors.get(PLAN).runs[0].content);
+    expect(text).toContain('오후에 들어온 배포 요청');                    // 칸을 여는 길에서도 범위가 남는다
+    expect(notice()).toBe('scrum.carry.done:scrum.carry.what.both');
+  });
+
+  it.each([
+    ['화', 1, 'scrum.grid.monLong'],
+    ['수', 2, 'scrum.grid.tueLong'],
+    ['목', 3, 'scrum.grid.wedLong'],
+    ['금', 4, 'scrum.grid.thuLong'],
+  ])('%s요일 리캡만 쓴 날의 할 일 행에도 버튼 옆에 전날 안내가 있다', (_, dayIdx, prevDay) => {
+    write(doc, `7:${dayIdx - 1}:plan`, '전날 할 일');
+    write(doc, `7:${dayIdx - 1}:gap`, '전날 리캡');
+    write(doc, `7:${dayIdx}:gap`, '오늘 리캡');
+    renderCard({ isMe: true, dayIdx });
+    const row = container.querySelector('.ScrumDayCard__Slim');
+    expect([...row.querySelectorAll('.ScrumDayCard__CarryBtn')].map((b) => b.textContent))
+      .toEqual(['scrum.carry.copyBoth', 'scrum.carry.copyOnlyPlan']);     // 이름은 짧은 그대로
+    expect(row.querySelector('.ScrumDayCard__CarryHint')?.textContent).toBe(`scrum.carry.hint@${prevDay}`);
+    expect(row.textContent).toContain('scrum.day.writePlan');
+  });
+
+  it('월요일 리캡만 쓴 날의 할 일 행에는 버튼 옆에 지난주 금요일 안내가 있다', () => {
+    write(doc, '7:0:gap', '오늘 리캡');
+    renderCard({ isMe: true, dayIdx: 0, previousFriday: { status: 'ready', dateLabel: '11/6', doc: paragraphDoc('금요일 할 일'), recapDoc: paragraphDoc('금요일 리캡') } });
+    const row = container.querySelector('.ScrumDayCard__Slim');
+    expect([...row.querySelectorAll('.ScrumDayCard__CarryBtn')].map((b) => b.textContent))
+      .toEqual(['scrum.carry.copyBoth', 'scrum.carry.copyOnlyPlan']);
+    expect(row.querySelector('.ScrumDayCard__CarryHint')?.textContent).toBe('scrum.carry.hint@scrum.carry.previousFriday');
+    expect(row.textContent).toContain('scrum.day.writePlan');
+  });
+
   it('리캡만 있으면 버튼은 할 일 쓰기 행 안에 있다', () => {
     write(doc, PREV, '로그인 버그 수정');
     write(doc, RECAP, '수정 완료');
@@ -376,7 +504,7 @@ describe('전날 할 일 가져오기', () => {
     expect(runs[0].focus).toBe('end');
     expect(collectTaskIds(runs[0].content)).toEqual([12]);
     expect(JSON.stringify(runs[0].content)).toContain('회의록 정리');
-    expect(notice()).toBe('scrum.carry.doneRemoved');
+    expect(notice()).toBe('scrum.carry.doneRemoved:scrum.carry.what.plan');
     expect(button('scrum.carry.undo')).toBeDefined();
     expect(doc.getXmlFragment(PREV).length).toBe(1);         // 전날 칸은 그대로
   });
@@ -387,7 +515,7 @@ describe('전날 할 일 가져오기', () => {
     act(() => { carryButton().click(); });
     await settle();
     const editor = cells.editors.get(PLAN);
-    expect(notice()).toBe('scrum.carry.done');
+    expect(notice()).toBe('scrum.carry.done:scrum.carry.what.plan');
 
     act(() => { editor.emitUpdate({ scrumCarryOver: true }); });   // 가져오기 자신의 변경은 닫지 않는다
     expect(band()).not.toBeNull();
@@ -414,10 +542,12 @@ describe('전날 할 일 가져오기', () => {
     const { runs } = cells.editors.get(PLAN);
     expect(runs).toHaveLength(1);
     expect(collectTaskIds(runs[0].content)).toEqual([11]);
-    expect(notice()).toBe('scrum.carry.doneUnknown');
+    expect(notice()).toBe('scrum.carry.doneUnknown:scrum.carry.what.plan');
   });
 
-  it('전날 할 일이 모두 끝났으면 빈 문서를 넣지 않고 그렇다고 알린다', async () => {
+  // 빈 결과 뒤 버튼 규칙: 방금 빈 결과를 낸 범위에 다 들어 있는 선택지는 다시 눌러도 비므로 뺀다.
+  // 전날 할 일만 있으면(버튼 하나) 남는 것이 없어 버튼 줄이 사라진다 — 둘 다 있을 때는 아래 두 테스트.
+  it('전날 할 일만 있고 모두 끝났으면 빈 문서를 넣지 않고 알리며, 고를 다른 범위가 없어 버튼이 사라진다', async () => {
     writeList(doc, PREV, [{ taskId: 11 }]);
     refs.resolveTaskCategories.mockResolvedValue({ categoryById: { 11: 'done' }, failed: false });
     renderCard({ isMe: true });
@@ -426,10 +556,68 @@ describe('전날 할 일 가져오기', () => {
     const editor = cells.editors.get(PLAN);
     expect(editor.runs).toHaveLength(0);
     expect(refs.hydrateEditor).not.toHaveBeenCalled();
-    expect(notice()).toBe('scrum.carry.nothing');
+    expect(notice()).toBe('scrum.carry.nothing:scrum.carry.what.plan');
     expect(button('scrum.carry.undo')).toBeUndefined();
-    expect(carryButton()).toBeUndefined();                     // 띠가 버튼 줄을 대신한다
+    expect(carryButton()).toBeUndefined();                     // 다시 눌러도 비는 버튼은 남기지 않는다
     expect(editor.commands.focus).toHaveBeenCalledWith('end');  // 누른 버튼이 사라지니 포커스는 빈 칸으로
+  });
+
+  it('할 일만 가져오기가 빈 결과면 "없음" 안내 아래 할 일·리캡 가져오기가 남고, 다시 고르면 리캡이 들어간다', async () => {
+    writeList(doc, PREV, [{ taskId: 11 }]);
+    write(doc, PREV_RECAP, '오후에 들어온 배포 요청');
+    refs.resolveTaskCategories.mockResolvedValue({ categoryById: { 11: 'done' }, failed: false });
+    renderCard({ isMe: true });
+    act(() => { button('scrum.carry.copyOnlyPlan').click(); });
+    await settle();
+    const editor = cells.editors.get(PLAN);
+    expect(editor.runs).toHaveLength(0);                                 // 넣은 것이 없다
+    expect(notice()).toBe('scrum.carry.nothing:scrum.carry.what.plan');
+    expect(button('scrum.carry.undo')).toBeUndefined();
+    expect(carryLabels()).toEqual(['scrum.carry.copyBoth']);             // 같은 화면에서 더 넓은 범위를 고를 수 있다
+
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+    expect(editor.runs).toHaveLength(1);
+    const text = JSON.stringify(editor.runs[0].content);
+    expect(text).toContain('오후에 들어온 배포 요청');
+    expect(collectTaskIds(editor.runs[0].content)).toEqual([]);          // 끝난 할 일 칩은 이번에도 뺐다
+    expect(notice()).toBe('scrum.carry.doneRemoved:scrum.carry.what.both');
+    expect(button('scrum.carry.undo')).toBeDefined();                    // 넣은 뒤의 띠·되돌리기는 그대로
+    expect(carryLabels()).toEqual([]);                                   // 넣은 뒤에는 띠가 버튼 줄을 대신한다
+  });
+
+  it('할 일·리캡 가져오기까지 빈 결과면 더 해 볼 범위가 없어 버튼이 모두 사라진다', async () => {
+    writeList(doc, PREV, [{ taskId: 11 }]);
+    writeList(doc, PREV_RECAP, [{ taskId: 12 }]);
+    refs.resolveTaskCategories.mockResolvedValue({ categoryById: { 11: 'done', 12: 'cancelled' }, failed: false });
+    renderCard({ isMe: true });
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+    expect(cells.editors.get(PLAN).runs).toHaveLength(0);
+    expect(notice()).toBe('scrum.carry.nothing:scrum.carry.what.both');
+    expect(carryLabels()).toEqual([]);                                   // '할 일만'은 '할 일·리캡' 안에 있어 또 빈다
+  });
+
+  it('월요일도 금요일 할 일만으로 빈 결과면 할 일·리캡 가져오기가 남고, 다시 고르면 금요일 리캡이 들어간다', async () => {
+    const doneFriday = { type: 'doc', content: [{ type: 'taskList', content: [
+      { type: 'taskItem', attrs: { checked: true }, content: [{ type: 'paragraph', content: [{ type: 'text', text: '금요일에 끝낸 일' }] }] },
+    ] }] };
+    renderCard({ isMe: true, dayIdx: 0, previousFriday: { status: 'ready', dateLabel: '11/6', doc: doneFriday, recapDoc: paragraphDoc('금요일 오후에 들어온 일') } });
+    act(() => { button('scrum.carry.copyOnlyPlan').click(); });
+    await settle();
+    const editor = cells.editors.get('7:0:plan');
+    expect(editor.runs).toHaveLength(0);
+    expect(notice()).toBe('scrum.carry.nothing:scrum.carry.what.plan');
+    expect(carryLabels()).toEqual(['scrum.carry.copyBoth']);
+
+    act(() => { button('scrum.carry.copyBoth').click(); });
+    await settle();
+    expect(editor.runs).toHaveLength(1);
+    const text = JSON.stringify(editor.runs[0].content);
+    expect(text).toContain('금요일 오후에 들어온 일');
+    expect(text).not.toContain('금요일에 끝낸 일');
+    expect(notice()).toBe('scrum.carry.doneRemoved:scrum.carry.what.both');
+    expect(button('scrum.carry.undo')).toBeDefined();
   });
 
   it('리캡만 있을 때 누르면 할 일 칸이 열리고, 그 편집기가 생기면 한 번만 가져온다', async () => {

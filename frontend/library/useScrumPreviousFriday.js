@@ -14,7 +14,7 @@ function previousFridayOf(monday) {
   return { ...previous, date: weekDates(previous.isoYear, previous.isoWeek)[4].date };
 }
 
-// 기존 주간 연결로 원본을 읽고 바로 닫는다. 편집기·접속자 표시·브로드캐스트 채널은 만들지 않는다.
+// 기존 주간 연결로 금요일 내 할 일(doc)·리캡(recapDoc) 원본을 읽고 바로 닫는다. 편집기·접속자 표시·브로드캐스트 채널은 만들지 않는다.
 // 평문 cells API는 체크박스·태스크 칩·서식을 보존하지 못하므로 Yjs 문서에서 JSON을 읽는다.
 export async function readPreviousFriday(boardId, monday, userId, signal) {
   const previous = previousFridayOf(monday);
@@ -32,8 +32,12 @@ export async function readPreviousFriday(boardId, monday, userId, signal) {
       if (finished) return;
       finished = true;
       let content;
+      let recap;
       try {
-        if (!error) content = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment(weekCellKey(userId, 4, 'plan')));
+        if (!error) {
+          content = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment(weekCellKey(userId, 4, 'plan')));
+          recap = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment(weekCellKey(userId, 4, 'gap')));
+        }
       } catch (err) { error = err; }
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
@@ -42,7 +46,7 @@ export async function readPreviousFriday(boardId, monday, userId, signal) {
       provider.destroy();
       doc.destroy();
       if (error) reject(error);
-      else resolve({ date: previous.date, doc: content });
+      else resolve({ date: previous.date, doc: content, recapDoc: recap });
     };
     const onSync = (synced) => { if (synced) finish(); };
     const onAbort = () => finish(new DOMException('Aborted', 'AbortError'));

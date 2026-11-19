@@ -101,8 +101,8 @@ it('월요일에 지난주 금요일의 서식·미완료 항목을 가져오고
   const previousFriday = { status: 'ready', doc: yXmlFragmentToProsemirrorJSON(fragment), dateLabel: '11/6' };
   renderCard({ dayIdx: 0, previousFriday });
   await settle();
-  expect(button('scrum.carry.button')).toBeDefined();
-  await act(async () => button('scrum.carry.button').click());
+  expect(button('scrum.carry.copyPlan')).toBeDefined();
+  await act(async () => button('scrum.carry.copyPlan').click());
   await settle();
   const editor = planEditor();
   expect(editor.getText()).toContain('계속할 일');
@@ -140,7 +140,7 @@ it('오늘 내용을 지운 직후 가져온 것을 되돌리면 가져오기 �
   expect(fragmentHasContent(doc.getXmlFragment(TODAY))).toBe(false);
 
   // 0.5초가 지나기 전에 곧바로 가져온다
-  await act(async () => { button('scrum.carry.button').click(); });
+  await act(async () => { button('scrum.carry.copyPlan').click(); });
   await settle();
   expect(editor.getText()).toBe('어제 할 일');
   expect(todayInDoc()).toContain('어제 할 일');
@@ -156,4 +156,22 @@ it('오늘 내용을 지운 직후 가져온 것을 되돌리면 가져오기 �
   act(() => { editor.commands.undo(); });
   expect(editor.getText()).toBe('오늘 쓴 내용');
   expect(todayInDoc()).toContain('오늘 쓴 내용');
+});
+
+it('할 일·리캡을 실제 편집기에 이어 넣고, 되돌리기 한 번에 모두 빠진다 — 오늘 리캡 칸은 그대로', async () => {
+  write(doc, YESTERDAY, '어제 할 일');
+  write(doc, '7:1:gap', '어제 오후에 들어온 일');
+  renderCard();
+  await settle();
+  await act(async () => { button('scrum.carry.copyBoth').click(); });
+  await settle();
+  const editor = planEditor();
+  expect(editor.getText()).toContain('어제 할 일');
+  expect(editor.getText()).toContain('어제 오후에 들어온 일');
+  expect(todayInDoc()).toContain('어제 오후에 들어온 일');               // 오늘 할 일 칸(Y.Doc)에 들어갔다
+  expect(fragmentHasContent(doc.getXmlFragment('7:2:gap'))).toBe(false);  // 오늘 리캡 칸은 건드리지 않는다
+
+  await act(async () => { button('scrum.carry.undo').click(); });
+  expect(editor.getText()).toBe('');
+  expect(fragmentHasContent(doc.getXmlFragment(TODAY))).toBe(false);
 });
