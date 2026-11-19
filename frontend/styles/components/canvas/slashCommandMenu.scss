@@ -14,7 +14,7 @@
   &__Item {
     display:flex; align-items:center; gap:$space-3; padding:$space-2 $space-3;
     cursor:pointer; transition:background $transition-fast;
-    &:hover, &--active { background:$color-surface; }
+    &--active { background:$color-surface; }
   }
   &__Cmd {
     font-size:$font-size-sm; font-weight:$font-weight-semibold; color:$color-primary;

@@ -2,11 +2,13 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, FileText } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { usePointerHighlight } from '@/hooks/usePointerHighlight';
 
 export default function DocSearchPopup({ keyword, onSelect, onClose }) {
   const { t } = useTranslation();
   const [docs, setDocs] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
   const [loading, setLoading] = useState(false);
   const timerRef = useRef(null);
 
@@ -66,7 +68,7 @@ export default function DocSearchPopup({ keyword, onSelect, onClose }) {
             key={doc.page_id}
             className={`DocSearchPopup__Item ${idx === activeIdx ? 'DocSearchPopup__Item--active' : ''}`}
             onClick={() => onSelect(doc)}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <FileText size={12} className="DocSearchPopup__ItemIcon" />
             <span className="DocSearchPopup__ItemTitle">{doc.title}</span>

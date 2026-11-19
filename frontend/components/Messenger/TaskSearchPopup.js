@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, ListTodo } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { usePointerHighlight } from '@/hooks/usePointerHighlight';
 import { entityTintStyle } from '@/library/entityTint';
 
 const formatStatusKey = (key) => key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -10,6 +11,7 @@ export default function TaskSearchPopup({ keyword, mode, onSelect, onClose }) {
   const { t } = useTranslation();
   const [tasks, setTasks] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
   const [loading, setLoading] = useState(false);
   const timerRef = useRef(null);
 
@@ -69,7 +71,7 @@ export default function TaskSearchPopup({ keyword, mode, onSelect, onClose }) {
             key={task.task_id}
             className={`TaskSearchPopup__Item ${idx === activeIdx ? 'TaskSearchPopup__Item--active' : ''}`}
             onClick={() => onSelect(task)}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <ListTodo size={12} className="TaskSearchPopup__ItemIcon" />
             <span className="TaskSearchPopup__ItemId">{task.display_id}</span>

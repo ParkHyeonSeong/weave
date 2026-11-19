@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, CircleDot } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { usePointerHighlight } from '@/hooks/usePointerHighlight';
 
 const STATUS_KEYS = {
   open: 'messenger.issueStatus.open',
@@ -12,6 +13,7 @@ export default function IssueSearchPopup({ keyword, onSelect, onClose }) {
   const { t } = useTranslation();
   const [issues, setIssues] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
   const [loading, setLoading] = useState(false);
   const timerRef = useRef(null);
 
@@ -69,7 +71,7 @@ export default function IssueSearchPopup({ keyword, onSelect, onClose }) {
             key={issue.issue_id}
             className={`IssueSearchPopup__Item ${idx === activeIdx ? 'IssueSearchPopup__Item--active' : ''}`}
             onClick={() => onSelect(issue)}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <CircleDot size={12} className="IssueSearchPopup__ItemIcon" />
             <span className="IssueSearchPopup__ItemTitle">{issue.title}</span>

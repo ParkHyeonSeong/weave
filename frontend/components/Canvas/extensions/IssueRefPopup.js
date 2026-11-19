@@ -7,7 +7,7 @@ const STATUS_LABEL_KEYS = { open: 'canvasExt.issueStatus.open', closed: 'canvasE
 export default function IssueRefPopup({ onSelect, onClose, onDismiss, onBack }) {
   const { t } = useTranslation();
   const {
-    keyword, setKeyword, items: issues, activeIdx, setActiveIdx, loading,
+    keyword, setKeyword, items: issues, activeIdx, pointerProps, loading,
     inputRef, listRef, finish, handleKeyDown, handleBlur,
   } = useRefSearchPopup({
     url: '/chat/issue-search',
@@ -41,7 +41,7 @@ export default function IssueRefPopup({ onSelect, onClose, onDismiss, onBack }) 
             key={issue.issue_id}
             className={`IssueRefPopup__Item ${idx === activeIdx ? 'IssueRefPopup__Item--active' : ''}`}
             onClick={() => finish(() => onSelect(issue))}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <CircleDot size={12} className="IssueRefPopup__ItemIcon" />
             <span className="IssueRefPopup__ItemId">{issue.display_id}</span>

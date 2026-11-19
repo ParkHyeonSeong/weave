@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { axios } from '@/library/_axios';
+import { usePointerHighlight } from '@/hooks/usePointerHighlight';
 
 // ref 검색 팝업(Task/Doc/Issue) 공용 동작 훅 — keyword·디바운스 검색·키보드·blur.
 // 렌더(헤더/리스트 행)는 종류별 컴포넌트가 갖는다.
@@ -12,6 +13,7 @@ export function useRefSearchPopup({ url, params, pickItems, onSelect, onClose, o
   const inputRef = useRef(null);
   const listRef = useRef(null); // 활성 항목 스크롤 추적용 ul
   const doneRef = useRef(false); // 선택/닫기 확정 후의 blur는 무시
+  const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
 
   // ReactRenderer(flushSync)가 popup DOM 부착 전에 mount effect를 동기 실행하므로
   // 한 프레임 뒤에 포커스해야 실제로 잡힌다
@@ -71,5 +73,5 @@ export function useRefSearchPopup({ url, params, pickItems, onSelect, onClose, o
 
   const handleBlur = () => { if (!doneRef.current) onDismiss(); };
 
-  return { keyword, setKeyword, items, activeIdx, setActiveIdx, loading, inputRef, listRef, finish, handleKeyDown, handleBlur };
+  return { keyword, setKeyword, items, activeIdx, pointerProps, loading, inputRef, listRef, finish, handleKeyDown, handleBlur };
 }

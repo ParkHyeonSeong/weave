@@ -2,12 +2,14 @@ import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { usePointerHighlight } from '@/hooks/usePointerHighlight';
 import Avatar from '@/components/common/Avatar';
 
 export default function MentionSearchPopup({ keyword, roomId, members, onSelect, onClose }) {
   const { t } = useTranslation();
   const [users, setUsers] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
   const [loading, setLoading] = useState(false);
   const timerRef = useRef(null);
 
@@ -76,7 +78,7 @@ export default function MentionSearchPopup({ keyword, roomId, members, onSelect,
             key={user.user_id}
             className={`MentionSearchPopup__Item ${idx === activeIdx ? 'MentionSearchPopup__Item--active' : ''}`}
             onClick={() => onSelect(user)}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <Avatar user={user} size="xs" className="MentionSearchPopup__ItemAvatar" />
             <span className="MentionSearchPopup__ItemName">{user.username}</span>

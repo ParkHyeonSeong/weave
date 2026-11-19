@@ -8,7 +8,7 @@ const formatStatusKey = (key) => key.replace(/_/g, ' ').replace(/\b\w/g, (c) => 
 export default function TaskRefPopup({ mode, onSelect, onClose, onDismiss, onBack }) {
   const { t } = useTranslation();
   const {
-    keyword, setKeyword, items: tasks, activeIdx, setActiveIdx, loading,
+    keyword, setKeyword, items: tasks, activeIdx, pointerProps, loading,
     inputRef, listRef, finish, handleKeyDown, handleBlur,
   } = useRefSearchPopup({
     url: '/chat/task-search',
@@ -43,7 +43,7 @@ export default function TaskRefPopup({ mode, onSelect, onClose, onDismiss, onBac
             key={task.task_id}
             className={`TaskRefPopup__Item ${idx === activeIdx ? 'TaskRefPopup__Item--active' : ''}`}
             onClick={() => finish(() => onSelect(task))}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <ListTodo size={12} className="TaskRefPopup__ItemIcon" />
             <span className="TaskRefPopup__ItemId">{task.display_id}</span>

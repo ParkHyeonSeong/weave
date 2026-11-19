@@ -6,7 +6,7 @@ import { useRefSearchPopup } from '@/components/Canvas/extensions/useRefSearchPo
 export default function ParentPickerPopup({ branchId, sourceTask, onPick, onClose }) {
   const { t } = useTranslation();
   const {
-    keyword, setKeyword, items, activeIdx, setActiveIdx, loading,
+    keyword, setKeyword, items, activeIdx, pointerProps, loading,
     inputRef, listRef, finish, handleKeyDown, handleBlur,
   } = useRefSearchPopup({
     url: '/chat/task-search',
@@ -50,7 +50,7 @@ export default function ParentPickerPopup({ branchId, sourceTask, onPick, onClos
             className={`ParentPickerPopup__Item ${idx === activeIdx ? 'ParentPickerPopup__Item--active' : ''}`}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => finish(() => onPick(task))}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <ListTodo size={12} className="ParentPickerPopup__ItemIcon" />
             <span className="ParentPickerPopup__ItemId">{task.display_id}</span>

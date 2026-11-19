@@ -5,7 +5,7 @@ import { useRefSearchPopup } from './useRefSearchPopup';
 export default function DocRefPopup({ onSelect, onClose, onDismiss, onBack }) {
   const { t } = useTranslation();
   const {
-    keyword, setKeyword, items: docs, activeIdx, setActiveIdx, loading,
+    keyword, setKeyword, items: docs, activeIdx, pointerProps, loading,
     inputRef, listRef, finish, handleKeyDown, handleBlur,
   } = useRefSearchPopup({
     url: '/chat/doc-search',
@@ -39,7 +39,7 @@ export default function DocRefPopup({ onSelect, onClose, onDismiss, onBack }) {
             key={doc.page_id}
             className={`DocRefPopup__Item ${idx === activeIdx ? 'DocRefPopup__Item--active' : ''}`}
             onClick={() => finish(() => onSelect(doc))}
-            onMouseEnter={() => setActiveIdx(idx)}
+            {...pointerProps(idx)}
           >
             <FileText size={12} className="DocRefPopup__ItemIcon" />
             <span className="DocRefPopup__ItemTitle">{doc.title}</span>
