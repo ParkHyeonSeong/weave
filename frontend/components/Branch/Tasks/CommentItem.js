@@ -70,11 +70,6 @@ function CommentItem({
     return `<p>${buildMentionHtml(comment.author)}&nbsp;</p>`;
   }, [comment.author, currentUserId]);
 
-  const sanitizedContent = useMemo(
-    () => sanitizeHtml(ensureRenderableHtml(comment.content) || ''),
-    [comment.content],
-  );
-
   // readonly 본문의 ref 칩 하이드레이션 (최신 제목·상태 + 탭 내 변경 이벤트)
   const contentRef = useRef(null);
   useRefHydration(contentRef, [comment.content, editing], !editing);
@@ -168,12 +163,7 @@ function CommentItem({
             onCancel={() => setEditing(false)}
           />
         ) : (
-          <div
-            ref={contentRef}
-            className="CommentItem__Content"
-            dangerouslySetInnerHTML={{ __html: sanitizedContent }}
-            onClick={(e) => openRefChipPanel(e)}
-          />
+          <CommentContent contentRef={contentRef} content={comment.content} />
         )}
 
         {replyOpen && !comment.is_deleted && (
@@ -225,5 +215,16 @@ function CommentItem({
     </div>
   );
 }
+
+const CommentContent = memo(function CommentContent({ contentRef, content }) {
+  return (
+    <div
+      ref={contentRef}
+      className="CommentItem__Content"
+      dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(content) || '') }}
+      onClick={openRefChipPanel}
+    />
+  );
+});
 
 export default memo(CommentItem);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { memo, useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'react-i18next';
 import { X, ExternalLink, ArrowRight, Loader } from 'lucide-react';
@@ -99,7 +99,7 @@ export default function RefPreviewPanel({ refType, refData, onClose }) {
   );
 }
 
-function DocPreview({ page }) {
+const DocPreview = memo(function DocPreview({ page }) {
   return (
     <div className="RefPreviewPanel__Content">
       <h3 className="RefPreviewPanel__Title">{page.title}</h3>
@@ -112,7 +112,16 @@ function DocPreview({ page }) {
       )}
     </div>
   );
-}
+});
+
+const IssueBody = memo(function IssueBody({ body }) {
+  return (
+    <div
+      className="RefPreviewPanel__HtmlContent"
+      dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(body)) }}
+    />
+  );
+});
 
 function IssuePreview({ issue }) {
   const { t } = useTranslation();
@@ -131,10 +140,7 @@ function IssuePreview({ issue }) {
       {issue.body && (
         <div className="RefPreviewPanel__Section">
           <span className="RefPreviewPanel__SectionTitle">{t('canvas.refPreview.description')}</span>
-          <div
-            className="RefPreviewPanel__HtmlContent"
-            dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(issue.body)) }}
-          />
+          <IssueBody body={issue.body} />
         </div>
       )}
     </div>

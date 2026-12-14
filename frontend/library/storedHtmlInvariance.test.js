@@ -13,12 +13,9 @@ const SANITIZER_EXPORTS = { sanitizeHtml: 'html', sanitizeSvg: 'svg' };
 
 // library/sanitize.js를 import 하는 파일 전수. 저장 경로 모듈이 새로 import 하면 RED,
 // 반대로 예상 파일이 사라져도 RED다(정렬 후 완전 일치 — "포함" 검사가 아니다).
-// 실측 11파일 = JSX sink 보유 10 + sink 0인 library/mathRender.js 1.
 const SANITIZE_IMPORTERS = [
   'components/Branch/Tasks/CommentItem.js',
-  'components/Branch/Tasks/TaskDetailPanel.js',
-  'components/Branch/Tasks/TaskFullPage.js',
-  'components/Branch/Tasks/TaskIssueDetail.js',
+  'components/Branch/Tasks/TaskDescReadonly.js',
   'components/Canvas/AnnotationSidebar.js',
   'components/Canvas/CanvasOverview.js',
   'components/Canvas/CanvasPageView.js',
@@ -34,10 +31,7 @@ const NO_SINK_IMPORTERS = ['library/mathRender.js'];
 //    **어느 자리가 어느 관문을 지나는지**까지 고정한다.
 const SINK_INVENTORY = [
   { file: 'components/Branch/Tasks/CommentItem.js', className: 'CommentItem__Content', occurrence: 0, kind: 'html' },
-  { file: 'components/Branch/Tasks/TaskDetailPanel.js', className: 'TaskDescReadonly', occurrence: 0, kind: 'html' },
-  { file: 'components/Branch/Tasks/TaskFullPage.js', className: 'TaskDescReadonly', occurrence: 0, kind: 'html' },
-  { file: 'components/Branch/Tasks/TaskIssueDetail.js', className: 'TaskDescReadonly', occurrence: 0, kind: 'html' },
-  { file: 'components/Branch/Tasks/TaskIssueDetail.js', className: 'TaskDescReadonly', occurrence: 1, kind: 'html' },
+  { file: 'components/Branch/Tasks/TaskDescReadonly.js', className: 'TaskDescReadonly', occurrence: 0, kind: 'html' },
   { file: 'components/Canvas/AnnotationSidebar.js', className: 'AnnotationSidebar__ReplyContent', occurrence: 0, kind: 'html' },
   { file: 'components/Canvas/CanvasOverview.js', className: 'CanvasOverview__OverviewContent', occurrence: 0, kind: 'html' },
   { file: 'components/Canvas/CanvasPageView.js', className: 'CanvasPageView__TypstPage', occurrence: 0, kind: 'svg' },
@@ -638,21 +632,26 @@ describe('sanitizeHtml은 읽기 관문이다 — 저장 경로에 없다', () =
     expect(got.unsafe, `${file} 미보호 sink`).toBe(0);
   });
 
-  it.each(NO_SINK_IMPORTERS)('%s — sanitize를 쓰지만 JSX sink는 0개다', (file) => {
+  it.each([
+    ...NO_SINK_IMPORTERS,
+    'components/Branch/Tasks/TaskDetailPanel.js',
+    'components/Branch/Tasks/TaskFullPage.js',
+    'components/Branch/Tasks/TaskIssueDetail.js',
+  ])('%s — JSX에서 HTML을 직접 삽입하지 않는다', (file) => {
     const full = resolve(ROOT, file);
     expect(analyzeSinks(readFileSync(full, 'utf8'), full).sites).toEqual([]);
   });
 
-  it('importer 11 = sink 보유 10 + sink 0인 1이고, 전체 sink는 13 = html 11 + svg 2다', () => {
-    expect(SINK_FILES).toHaveLength(10);
+  it('sanitize 사용 파일과 전체 HTML·SVG 삽입 지점이 목록과 일치한다', () => {
+    expect(SINK_FILES).toHaveLength(8);
     expect(NO_SINK_IMPORTERS).toHaveLength(1);
     expect([...SINK_FILES, ...NO_SINK_IMPORTERS].slice().sort()).toEqual(SANITIZE_IMPORTERS.slice().sort());
     const all = SINK_FILES.flatMap((file) => {
       const full = resolve(ROOT, file);
       return analyzeSinks(readFileSync(full, 'utf8'), full).sites.map((s) => ({ file, ...s }));
     });
-    expect(all).toHaveLength(13);
-    expect(all.filter((s) => s.kind === 'html')).toHaveLength(11);
+    expect(all).toHaveLength(10);
+    expect(all.filter((s) => s.kind === 'html')).toHaveLength(8);
     expect(all.filter((s) => s.kind === 'svg')).toHaveLength(2);
     expect(all.filter((s) => s.kind === 'unsafe')).toHaveLength(0);
     expect(all).toEqual(SINK_INVENTORY);

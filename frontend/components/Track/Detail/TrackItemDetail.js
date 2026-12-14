@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { memo, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { X, CalendarDays, Flag, ExternalLink, Lock, Layers, MessageSquare, GitBranch } from 'lucide-react';
 import { sanitizeHtml } from '@/library/sanitize';
@@ -13,6 +13,17 @@ import { useTranslation } from 'react-i18next';
 // due_date는 date-only다 — new Date('YYYY-MM-DD')는 UTC 자정 instant라 음수 offset에서
 // 하루 전으로 렌더된다. 하드코딩 영문 월 배열도 locale을 따르지 않았다.
 const DUE_LONG_OPTS = { month: 'short', day: 'numeric' };
+
+const TrackDescription = memo(function TrackDescription({ contentRef, content }) {
+  return (
+    <div
+      ref={contentRef}
+      className="TrackDetail__Description"
+      // eslint-disable-next-line react/no-danger -- sanitizeHtml로 정제
+      dangerouslySetInnerHTML={{ __html: sanitizeHtml(content) }}
+    />
+  );
+});
 
 export default function TrackItemDetail({ item, branch, onClose, onRemove }) {
   const { t } = useTranslation();
@@ -172,12 +183,7 @@ export default function TrackItemDetail({ item, branch, onClose, onRemove }) {
           {t('track.fields.description')}
         </h3>
         {item.description ? (
-          <div
-            ref={descRef}
-            className="TrackDetail__Description"
-            // eslint-disable-next-line react/no-danger -- sanitizeHtml로 정제, Branch TaskDetailPanel과 동일 패턴
-            dangerouslySetInnerHTML={{ __html: sanitizeHtml(item.description) }}
-          />
+          <TrackDescription contentRef={descRef} content={item.description} />
         ) : (
           <p className="TrackDetail__Description">
             <span className="TrackDetail__MetaEmpty">{t('track.itemDetail.noDescription')}</span>

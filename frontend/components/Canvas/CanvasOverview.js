@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { memo, useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'react-i18next';
 import dynamic from 'next/dynamic';
@@ -21,6 +21,16 @@ import { getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 
 const CanvasCollabEditor = dynamic(() => import('./CanvasCollabEditor'), { ssr: false });
+
+const OverviewContent = memo(function OverviewContent({ contentRef, content }) {
+  return (
+    <div
+      ref={contentRef}
+      className="CanvasOverview__OverviewContent"
+      dangerouslySetInnerHTML={{ __html: sanitizeHtml(content) || '<p></p>' }}
+    />
+  );
+});
 
 export default function CanvasOverview() {
   const { t } = useTranslation();
@@ -100,9 +110,12 @@ export default function CanvasOverview() {
     handleCloseEdit();
   });
 
+  // 개요가 먼저 도착해도 캔버스 정보까지 있어야 본문이 마운트된다.
+  const readingOverview = Boolean(canvas && overview) && !isEditing;
+
   // 읽기 모드에서 레퍼런스 클릭 핸들러 (task, doc, issue)
   useEffect(() => {
-    if (isEditing || !contentRef.current) return;
+    if (!readingOverview || !contentRef.current) return;
     const handlers = [];
 
     contentRef.current.querySelectorAll('[data-task-ref]').forEach((el) => {
@@ -143,17 +156,17 @@ export default function CanvasOverview() {
     });
 
     return () => handlers.forEach(({ el, handler }) => el.removeEventListener('click', handler));
-  }, [isEditing, overview?.content, router]);
+  }, [readingOverview, overview?.content, router]);
 
   // 읽기 모드에서 ref 칩 폴백 뱃지 주입 (data-* 스냅샷으로 fetch 전 즉시 표시)
   useEffect(() => {
-    if (isEditing || !contentRef.current) return;
+    if (!readingOverview || !contentRef.current) return;
     applyFallbackBadges(contentRef.current);
-  }, [isEditing, overview?.content]);
+  }, [readingOverview, overview?.content]);
 
   // 배치 API로 최신 제목·상태 하이드레이션 + 탭 내 태스크/이슈 변경 이벤트 갱신
-  useRefHydration(contentRef, [isEditing, overview?.content], !isEditing);
-  useMathHydration(contentRef, [isEditing, overview?.content], !isEditing);
+  useRefHydration(contentRef, [overview?.content], readingOverview);
+  useMathHydration(contentRef, [overview?.content], readingOverview);
 
   const handleHtmlChange = (html) => {
     htmlRef.current = html;
@@ -313,13 +326,7 @@ export default function CanvasOverview() {
               )
             ) : (
               <>
-                <div
-                  ref={contentRef}
-                  className="CanvasOverview__OverviewContent"
-                  dangerouslySetInnerHTML={{
-                    __html: sanitizeHtml(overview.content) || '<p></p>',
-                  }}
-                />
+                <OverviewContent contentRef={contentRef} content={overview.content} />
                 {/* 빈 콘텐츠 안내는 __html 밖의 별도 요소 — 번역 문구를 raw HTML로 흘리지 않는다. */}
                 {!overview.content?.trim() && (
                   <p className="CanvasOverview__EmptyHint">{t('canvas.emptyContent')}</p>

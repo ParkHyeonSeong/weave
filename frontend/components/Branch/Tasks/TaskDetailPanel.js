@@ -8,9 +8,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
-import { sanitizeHtml } from '@/library/sanitize';
 import { openRefChipPanel } from '@/library/refUrl';
-import { ensureRenderableHtml } from '@/library/ensureHtml';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
 import { useRefHydration } from '@/library/refHydration';
@@ -24,6 +22,7 @@ import TaskSubtaskSection from './TaskSubtaskSection';
 import TaskDependencySection from './TaskDependencySection';
 import TaskPageLinkSection from './TaskPageLinkSection';
 import TaskDescriptionEditor from './TaskDescriptionEditor';
+import TaskDescReadonly from './TaskDescReadonly';
 import TaskCommentSection from './TaskCommentSection';
 import TaskCustomFieldInput from './TaskCustomFieldInput';
 import TaskSectionNav from './TaskSectionNav';
@@ -279,33 +278,32 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
           ) : (
             <div
               className={`TaskDetailPanel__DescText ${!task.description ? 'TaskDetailPanel__DescText--empty' : ''}`}
-              {...(!task.description && { onClick: () => setEditingDesc(true) })}
+              onClick={(e) => {
+                if (!task.description) {
+                  setEditingDesc(true);
+                  return;
+                }
+                // task-ref 클릭 → 해당 task로 이동
+                const ref = e.target.closest('.task-ref');
+                if (ref && onSelectTask) {
+                  e.stopPropagation();
+                  const taskId = ref.dataset.taskId;
+                  // cross-branch 칩 체이닝을 위해 칩의 branch_id도 함께 전달
+                  const refBranchId = ref.dataset.branchId;
+                  if (taskId) {
+                    selectChainedTask({
+                      task_id: Number(taskId),
+                      branch_id: refBranchId ? Number(refBranchId) : undefined,
+                    });
+                  }
+                  return;
+                }
+                // 이슈·문서 칩 → 미리보기 패널(편집기 칩과 같은 이벤트)
+                openRefChipPanel(e, ['issue', 'doc']);
+              }}
             >
               {task.description ? (
-                <div
-                  ref={descRef}
-                  className="TaskDescReadonly"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(task.description)) }}
-                  onClick={(e) => {
-                    // task-ref 클릭 → 해당 task로 이동
-                    const ref = e.target.closest('.task-ref');
-                    if (ref && onSelectTask) {
-                      e.stopPropagation();
-                      const taskId = ref.dataset.taskId;
-                      // cross-branch 칩 체이닝을 위해 칩의 branch_id도 함께 전달
-                      const refBranchId = ref.dataset.branchId;
-                      if (taskId) {
-                        selectChainedTask({
-                          task_id: Number(taskId),
-                          branch_id: refBranchId ? Number(refBranchId) : undefined,
-                        });
-                      }
-                      return;
-                    }
-                    // 이슈·문서 칩 → 미리보기 패널(편집기 칩과 같은 이벤트)
-                    openRefChipPanel(e, ['issue', 'doc']);
-                  }}
-                />
+                <TaskDescReadonly contentRef={descRef} content={task.description} />
               ) : (
                 t('branchTasks.detail.addDescription')
               )}

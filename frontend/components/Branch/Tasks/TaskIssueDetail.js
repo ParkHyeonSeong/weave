@@ -3,13 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/router';
 import { ArrowLeft, CircleDot, MoreHorizontal, Pencil, Copy, Trash2, XCircle, CheckCircle2 } from 'lucide-react';
 import { axios } from '@/library/_axios';
-import { ensureRenderableHtml } from '@/library/ensureHtml';
-import { sanitizeHtml } from '@/library/sanitize';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useRefHydration } from '@/library/refHydration';
 import { useMathHydration } from '@/library/mathRender';
 import Avatar from '@/components/common/Avatar';
 import IssueEditor from './IssueEditor';
+import TaskDescReadonly from './TaskDescReadonly';
 import { ISSUE_BODY_MAX_LENGTH, ISSUE_COMMENT_MAX_LENGTH } from '@/library/contentLimits';
 import ConfirmModal from '@/components/modal/ConfirmModal';
 import { buildIssueEditorExtensions } from './issueEditorExtensions';
@@ -212,7 +211,7 @@ export default function TaskIssueDetail() {
     } catch {}
   };
 
-  // 본문/댓글을 markdown으로 복사 — 읽기 뷰 렌더(:337,:412)와 동일하게 ensureRenderableHtml 폴백 적용
+  // 본문/댓글 복사에도 읽기 화면과 같은 ensureRenderableHtml 폴백을 적용한다.
   const handleCopyMarkdown = (html) => {
     if (!html) return;
     copyAsMarkdown(html, buildIssueEditorExtensions());
@@ -356,7 +355,7 @@ export default function TaskIssueDetail() {
             ) : (
               <div className={`IssueDetail__CardBody ${!issue.body ? 'IssueDetail__CardBody--empty' : ''}`}>
                 {issue.body ? (
-                  <div className="TaskDescReadonly" dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(issue.body)) }} onClick={(e) => openRefChipPanel(e)} />
+                  <TaskDescReadonly content={issue.body} onClick={openRefChipPanel} />
                 ) : (
                   isAuthor ? t('branchTasks.issue.noDescriptionAuthor') : t('branchTasks.issue.noDescription')
                 )}
@@ -433,7 +432,7 @@ export default function TaskIssueDetail() {
                   </div>
                 ) : (
                   <div className="IssueDetail__CardBody">
-                    <div className="TaskDescReadonly" dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(comment.content)) }} onClick={(e) => openRefChipPanel(e)} />
+                    <TaskDescReadonly content={comment.content} onClick={openRefChipPanel} />
                   </div>
                 )}
               </div>

@@ -9,9 +9,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
-import { sanitizeHtml } from '@/library/sanitize';
 import { openRefChipPanel } from '@/library/refUrl';
-import { ensureRenderableHtml } from '@/library/ensureHtml';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
 import { useRefHydration } from '@/library/refHydration';
@@ -27,6 +25,7 @@ import TaskDependencySection from './TaskDependencySection';
 import TaskPageLinkSection from './TaskPageLinkSection';
 import TaskGithubRefSection from './TaskGithubRefSection';
 import TaskDescriptionEditor from './TaskDescriptionEditor';
+import TaskDescReadonly from './TaskDescReadonly';
 import TaskCustomFieldInput from './TaskCustomFieldInput';
 import TaskSectionNav from './TaskSectionNav';
 import { usePageScrollElement } from '@/components/shared/RefPanelPageLayout';
@@ -283,25 +282,24 @@ export default function TaskFullPage() {
             ) : (
               <div
                 className={`TaskFullPage__DescText ${!task.description ? 'TaskFullPage__DescText--empty' : ''}`}
-                {...(!task.description && { onClick: () => setEditingDesc(true) })}
+                onClick={(e) => {
+                  if (!task.description) {
+                    setEditingDesc(true);
+                    return;
+                  }
+                  const ref = e.target.closest('.task-ref');
+                  if (ref) {
+                    e.stopPropagation();
+                    const taskId = ref.dataset.taskId;
+                    // 다른 브랜치 칩은 칩의 브랜치로 이동(현재 브랜치 id를 쓰면 없는 태스크 주소가 된다)
+                    if (taskId) router.push(`/branch/${ref.dataset.branchId || branchId}/task/${taskId}`);
+                    return;
+                  }
+                  openRefChipPanel(e, ['issue', 'doc']);
+                }}
               >
                 {task.description ? (
-                  <div
-                    ref={descRef}
-                    className="TaskDescReadonly"
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(ensureRenderableHtml(task.description)) }}
-                    onClick={(e) => {
-                      const ref = e.target.closest('.task-ref');
-                      if (ref) {
-                        e.stopPropagation();
-                        const taskId = ref.dataset.taskId;
-                        // 다른 브랜치 칩은 칩의 브랜치로 이동(현재 브랜치 id를 쓰면 없는 태스크 주소가 된다)
-                        if (taskId) router.push(`/branch/${ref.dataset.branchId || branchId}/task/${taskId}`);
-                        return;
-                      }
-                      openRefChipPanel(e, ['issue', 'doc']);
-                    }}
-                  />
+                  <TaskDescReadonly contentRef={descRef} content={task.description} />
                 ) : (
                   t('branchTasks.detail.addDescription')
                 )}
