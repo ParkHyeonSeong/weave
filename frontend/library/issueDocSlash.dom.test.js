@@ -87,7 +87,7 @@ async function search(editor, command) {
     .toEqual(['/t', '/ta', '/d', '/i', '/m']);
   await type(editor, command.slice(1));
   press(editor.view.dom, 'Enter');
-  await advance(32); // 팝업이 포커스를 가져가는 프레임과 blur 저장 예약을 모두 지난다.
+  await advance(32); // 검색창에 포커스가 옮겨진 뒤 blur 저장 예약까지 기다린다.
   const input = document.querySelector(command === '/i' ? '.IssueRefPopup input' : '.DocRefPopup input');
   expect(document.querySelectorAll('.IssueRefPopup, .DocRefPopup')).toHaveLength(1);
   expect(document.activeElement).toBe(input);
@@ -152,6 +152,30 @@ it('이슈만 쓴 스크럼 칸이 새 Yjs 문서에서도 작성 상태로 남�
   expect(opened).toEqual([{ type: 'issue', data: { branchId: 5, taskId: 11, issueId: 31 } }]);
 });
 
+it.each(['/', '/d', '/i'])('태스크 설명에 %s를 쓴 채 메뉴 밖으로 나가면 입력한 그대로 한 번 저장한다', async (command) => {
+  const onSave = vi.fn();
+  const editor = await mount(<TaskDescriptionEditor branchId={3} onSave={onSave} />);
+  await type(editor, '초안 ' + command);
+  expect(document.querySelector('.SlashCommandMenu')).not.toBeNull();
+  expect(onSave).not.toHaveBeenCalled();
+  act(() => { editor.view.dom.blur(); });
+  await advance(32);
+  expect(onSave.mock.calls).toEqual([[`<p>초안 ${command}</p>`]]);
+});
+
+it('태스크 설명에서 빈 검색을 지워 메뉴로 돌아오면 편집을 유지하고 바깥에서 저장한다', async () => {
+  const onSave = vi.fn();
+  const editor = await mount(<TaskDescriptionEditor branchId={3} onSave={onSave} />);
+  await type(editor, '초안 ');
+  press(await search(editor, '/i'), 'Backspace');
+  await advance(32);
+  expect(document.activeElement).toBe(editor.view.dom);
+  expect(onSave).not.toHaveBeenCalled();
+  act(() => { editor.view.dom.blur(); });
+  await advance(1);
+  expect(onSave.mock.calls).toEqual([['<p>초안 /</p>']]);
+});
+
 it('태스크 설명에서 문서와 이슈를 선택하고 이어 쓴 뒤 바깥을 클릭할 때만 한 번 저장한다', async () => {
   const onSave = vi.fn();
   const editor = await mount(<TaskDescriptionEditor branchId={3} onSave={onSave} />);
@@ -185,6 +209,53 @@ it.each(['/d', '/i'])('태스크 설명 %s 검색 취소 후 이어 쓰고 검�
   act(() => { input.blur(); });
   await advance(1);
   expect(latestSave.mock.calls).toEqual([['<p>초안 </p>']]);
+});
+
+it.each(['/', '/d', '/i', '@'])('댓글 %s 메뉴에서 첫 Esc는 메뉴만 닫고 다음 Esc로 작성을 취소한다', async (command) => {
+  const onCancel = vi.fn();
+  const editor = await mount(<CommentEditor branchId={3} onCancel={onCancel} />);
+  await type(editor, '초안 ' + command);
+  const selector = command === '@' ? '.MentionPopup' : '.SlashCommandMenu';
+  expect(document.querySelector(selector)).not.toBeNull();
+  press(document.activeElement, 'Escape');
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(document.querySelector(selector)).toBeNull();
+  expect(editor.getText()).toBe('초안 ' + command);
+  press(document.activeElement, 'Escape');
+  expect(onCancel).toHaveBeenCalledTimes(1);
+});
+
+it('취소 버튼이 없는 첫 댓글도 Esc로 메뉴를 닫고 이어 쓴 뒤 Ctrl+Enter로 전송한다', async () => {
+  const onSubmit = vi.fn();
+  const editor = await mount(<CommentEditor branchId={3} onSubmit={onSubmit} />);
+  await type(editor, '초안 /i');
+  expect(document.querySelector('.SlashCommandMenu')).not.toBeNull();
+  press(document.activeElement, 'Escape');
+  expect(document.querySelector('.SlashCommandMenu')).toBeNull();
+  await type(editor, ' 안내');
+  expect(onSubmit).not.toHaveBeenCalled();
+  press(document.activeElement, 'Enter', { ctrlKey: true });
+  await advance(1);
+  expect(onSubmit.mock.calls).toEqual([['<p>초안 /i 안내</p>']]);
+});
+
+it.each([
+  ['/d', '.DocRefPopup input'],
+  ['/i', '.IssueRefPopup input'],
+  ['/m', '.MathEditPopover textarea'],
+])('댓글 %s 입력창을 열자마자 Esc를 눌러도 팝업만 닫고 초안으로 돌아온다', async (command, selector) => {
+  const onCancel = vi.fn();
+  const editor = await mount(<CommentEditor branchId={3} onCancel={onCancel} />);
+  await type(editor, '초안 ' + command);
+  press(editor.view.dom, 'Enter');
+  await advance(0); // 다음 화면 프레임을 기다리지 않고 바로 다음 키를 입력한다.
+  expect(document.querySelector(selector)).not.toBeNull();
+  press(document.activeElement, 'Escape');
+  await advance(32);
+  expect(onCancel).not.toHaveBeenCalled();
+  expect(document.querySelector(selector)).toBeNull();
+  expect(document.activeElement).toBe(editor.view.dom);
+  expect(editor.getHTML()).toBe('<p>초안 </p>');
 });
 
 it('댓글에서 문서·이슈 선택 Enter는 전송하지 않고 등록 버튼이 두 참조를 함께 제출한다', async () => {

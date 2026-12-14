@@ -59,8 +59,7 @@ const SlashCommandsExtension = Extension.create({
             if (!token || !/^\/\S*$/.test(token.text)) return OFF;
             if (filterSlashCommands(token.text, enabled).length === 0) {
               // 맞는 명령이 없으면 끄지 않고 숨긴다('/ㅅ' 같은 오타). 같은 '/' 단어가 다시 맞으면
-              // 아래에서 되살린다. 숨긴 상태는 active=false — 태스크 설명 blur 저장·원문 모드는
-              // active로 "메뉴가 열려 있다"를 판단하므로 숨긴 메뉴를 열린 것으로 치면 안 된다.
+              // 아래에서 되살린다. 숨긴 동안에는 메뉴가 Esc 등의 단축키를 가로채지 않는다.
               if (prev.hidden && prev.query === token.text && prev.from === token.from) return prev;
               return { ...OFF, hidden: true, from: token.from, query: token.text };
             }

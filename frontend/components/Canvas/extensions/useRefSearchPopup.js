@@ -14,11 +14,9 @@ export function useRefSearchPopup({ url, params, pickItems, onSelect, onClose, o
   const doneRef = useRef(false); // 선택/닫기 확정 후의 blur는 무시
   const pointerProps = usePointerHighlight(activeIdx, setActiveIdx); // 줄 강조는 실제 마우스 이동에서만
 
-  // ReactRenderer(flushSync)가 popup DOM 부착 전에 mount effect를 동기 실행하므로
-  // 한 프레임 뒤에 포커스해야 실제로 잡힌다
+  // ReactRenderer가 DOM에 붙기 전에 effect를 실행할 수 있다. 다음 키 입력 전에 포커스를 옮긴다.
   useEffect(() => {
-    const raf = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(raf);
+    queueMicrotask(() => inputRef.current?.focus());
   }, []);
 
   // 방향키로 옮긴 활성 항목을 overflow 리스트의 가시영역으로 따라가게 한다.

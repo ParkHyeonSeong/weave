@@ -4,7 +4,6 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { taskRefPluginKey } from '@/components/Canvas/extensions/TaskRefExtension';
 import { docRefPluginKey } from '@/components/Canvas/extensions/DocRefExtension';
 import { issueRefPluginKey } from '@/components/Canvas/extensions/IssueRefExtension';
-import { slashCommandPluginKey } from '@/components/Canvas/extensions/SlashCommandsExtension';
 import { mathEditPluginKey } from '@/components/Canvas/extensions/mathExtensions';
 import CanvasEditorToolbar from '@/components/Canvas/CanvasEditorToolbar';
 import { useEditorRefHydration } from '@/library/refHydration';
@@ -16,9 +15,9 @@ import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode } from '@/library/rawMode';
 import { WEAVE_CORE_EXTENSION_OPTIONS } from '@/library/editorCoreOptions';
 
-function hasActivePopup(state) {
-  return slashCommandPluginKey.getState(state)?.active ||
-    taskRefPluginKey.getState(state)?.active ||
+// 슬래시 메뉴는 편집기에 포커스를 둔다. 별도 입력창으로 이동할 때만 저장을 미룬다.
+function hasPopupInput(state) {
+  return taskRefPluginKey.getState(state)?.active ||
     docRefPluginKey.getState(state)?.active ||
     issueRefPluginKey.getState(state)?.active ||
     mathEditPluginKey.getState(state)?.active;
@@ -56,10 +55,7 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
     const handleBlur = () => {
       // raw 전환으로 EditorContent가 숨겨질 때의 blur — 저장은 raw 쪽 blur가 담당
       if (isRawRef.current) return;
-      // 슬래시 메뉴/ref 검색 팝업이 열려 있는 동안의 blur는 팝업 input으로의
-      // 포커스 이동이다 — 저장/종료 트리거가 아님. 팝업이 닫히면 에디터로
-      // 포커스가 돌아오고, 이후의 진짜 blur에서 저장된다.
-      if (hasActivePopup(editor.state)) return;
+      if (hasPopupInput(editor.state)) return;
       if (savedRef.current) return;
       savedRef.current = true;
       if (editor.isEmpty) {
@@ -79,9 +75,9 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
   useEffect(() => {
     if (!editor) return;
     // 검색 중 부모가 새 onSave를 넘겨도 다음 닫힘을 놓치지 않는다.
-    let wasPopupActive = hasActivePopup(editor.state);
+    let wasPopupActive = hasPopupInput(editor.state);
     const handleTransaction = ({ editor: ed }) => {
-      const popupActive = hasActivePopup(ed.state);
+      const popupActive = hasPopupInput(ed.state);
       // exitRaw()의 setContent(전체 doc 교체)도 이 핸들러를 동기 통과한다 — 그때는
       // isRawRef.current가 아직 true(exitRaw가 setContent 다음 줄에서 false로
       // 내림)라 여기서 걸러진다. setTimeout 안의 isRawRef.current는 실행 시점엔

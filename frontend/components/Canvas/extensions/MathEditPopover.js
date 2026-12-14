@@ -9,7 +9,8 @@ export default function MathEditPopover({ latex, displayMode, onSave, onCancel }
   const previewRef = useRef(null);
   const inputRef = useRef(null);
 
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  // ReactRenderer가 팝오버를 DOM에 붙인 뒤에야 포커스가 이동한다.
+  useEffect(() => { queueMicrotask(() => inputRef.current?.focus()); }, []);
   useEffect(() => {
     if (!previewRef.current) return;
     if (value.trim()) {

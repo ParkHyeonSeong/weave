@@ -7,6 +7,7 @@ import { errorText } from '@/library/errorText';
 import { buildCommentEditorExtensions } from './commentEditorExtensions';
 import { buildMarkdownExtensions } from '@/library/markdownCodec';
 import { MarkdownClipboardExtension } from '@/components/Canvas/extensions/MarkdownClipboardExtension';
+import { slashCommandPluginKey } from '@/components/Canvas/extensions/SlashCommandsExtension';
 import RawMarkdownEditor from '@/components/common/RawMarkdownEditor';
 import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode, htmlForSave } from '@/library/rawMode';
@@ -96,7 +97,7 @@ export default function CommentEditor({
     content: initialContent,
     autofocus: autoFocus,
     editorProps: {
-      handleKeyDown(_view, event) {
+      handleKeyDown(view, event) {
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           const ed = editorRef.current;
@@ -105,6 +106,8 @@ export default function CommentEditor({
           return true;
         }
         if (event.key === 'Escape') {
+          // 편집기 단축키가 플러그인보다 먼저 실행되므로 첫 Esc는 메뉴에 넘긴다.
+          if (slashCommandPluginKey.getState(view.state)?.active) return false;
           event.preventDefault();
           if (!submittingRef.current) cancelRef.current?.();
           return true;
