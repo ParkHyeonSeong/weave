@@ -39,7 +39,7 @@ const TypstEditor = dynamic(() => import('./TypstEditor'), { ssr: false });
 // onRefClick: 읽기 모드 칩 클릭 폴백 전용 — 미전달 시 router.push로 직접 이동.
 // 편집 모드 칩은 NodeView가 window canvas:ref_click을 발행하므로
 // 호스트(라우트)의 useRefPreview가 직접 수신한다.
-export default function CanvasPageView({ onRefClick }) {
+export default function CanvasPageView({ onRefClick, onClosePreview }) {
   const { t } = useTranslation();
   const { formatTimestampYMD } = useDateFormat();
   const router = useRouter();
@@ -153,6 +153,13 @@ export default function CanvasPageView({ onRefClick }) {
     }
   }, [fetchPage]);
 
+  // 미리보기에 가려진 주석은 열린 상태다. 이때 패널을 닫아 버리면 작성 중인 답글도 지워진다.
+  const sidebarVisible = sidebarOpen && !onClosePreview;
+  const openAnnotations = () => {
+    onClosePreview?.();
+    setSidebarOpen(true);
+  };
+
   // 댓글 알림 링크(?comment=스레드ID): 댓글 패널을 열고 그 스레드를 활성화한다(탭 전환·스크롤은 사이드바가 목록 로드 뒤에).
   // 쿼리는 바로 지운다 — 이 문서를 보고 있다가 같은 알림을 다시 눌러도 쿼리가 새로 붙어 다시 동작한다.
   const commentParam = router.query.comment;
@@ -160,7 +167,7 @@ export default function CanvasPageView({ onRefClick }) {
     if (!commentParam) return;
     const annotationId = Number(commentParam);
     if (Number.isInteger(annotationId) && annotationId > 0) {
-      setSidebarOpen(true);
+      openAnnotations();
       setActiveAnnotationId(annotationId);
       setCommentReveal((n) => n + 1);
     }
@@ -637,8 +644,8 @@ export default function CanvasPageView({ onRefClick }) {
               )}
               {page.type !== 'typst' && (
                 <button
-                  className={`CanvasPageView__ActionBtn${sidebarOpen ? ' CanvasPageView__ActionBtn--active' : ''}`}
-                  onClick={() => setSidebarOpen((v) => !v)}
+                  className={`CanvasPageView__ActionBtn${sidebarVisible ? ' CanvasPageView__ActionBtn--active' : ''}`}
+                  onClick={sidebarVisible ? () => setSidebarOpen(false) : openAnnotations}
                   title={t('canvas.annotations.title')}
                 >
                   <MessageSquare size={15} />
@@ -752,11 +759,11 @@ export default function CanvasPageView({ onRefClick }) {
               activeAnnotationId={activeAnnotationId}
               onAnnotationClick={(id) => {
                 setActiveAnnotationId(id);
-                setSidebarOpen(true);
+                openAnnotations();
               }}
               onCreateAnnotation={(anchorData) => {
                 setNewAnnotationData(anchorData);
-                setSidebarOpen(true);
+                openAnnotations();
               }}
             />
           </>

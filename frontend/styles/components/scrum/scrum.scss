@@ -688,8 +688,9 @@ $retro-panes-min: 600px;   // 사람 카드의 세 칸이 나란히 서는 최�
     }
     &:hover { border-color:$color-primary; }
   }
+  .doc-ref, .issue-ref { padding:2px 7px; margin:1px 0; }
   .doc-ref {
-    display:inline; padding:2px 7px; margin:1px 0;
+    display:inline;
     border-radius:$radius-md; font-size:$font-size-xs; font-weight:$font-weight-medium;
     background:$color-ref-doc-bg; color:$color-ref-doc; border:1px solid transparent;
     cursor:pointer; line-height:1.8; -webkit-box-decoration-break:clone; box-decoration-break:clone;
@@ -712,7 +713,7 @@ $retro-panes-min: 600px;   // 사람 카드의 세 칸이 나란히 서는 최�
     &--done { background:$color-success-bg; color:$color-success; }
     &--cancelled { background:var(--color-surface-hover); color:$color-text-secondary; } // 구 흑투명 0.06 리터럴→surface-hover(allowlist #7)
     &--open { background:$color-status-in-progress-bg; color:$color-status-in-progress; }
-    &--closed { background:$color-success-bg; color:$color-success; }
+    &--closed { background:color-mix(in srgb, var(--color-text) 6%, transparent); color:$color-text-secondary; }
   }
 }
 

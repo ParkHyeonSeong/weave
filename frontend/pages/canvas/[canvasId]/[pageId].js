@@ -10,9 +10,14 @@ export default function CanvasPageRoute() {
       <Head>
         <title>{t('misc.pageTitles.canvasPage')}</title>
       </Head>
-      {/* 읽기 모드 칩은 window 이벤트를 안 쏘므로 onRefClick으로 직접 전달 */}
+      {/* 주석으로 돌아올 때 읽기 전용 미리보기만 닫는다. 태스크 패널은 편집 중일 수 있다. */}
       <RefPanelPageLayout scrollTopButton>
-        {(setPreviewRef) => <CanvasPageView onRefClick={setPreviewRef} />}
+        {(setPreviewRef, previewRef) => (
+          <CanvasPageView
+            onRefClick={setPreviewRef}
+            onClosePreview={previewRef && previewRef.type !== 'task' ? () => setPreviewRef(null) : null}
+          />
+        )}
       </RefPanelPageLayout>
     </>
   );

@@ -32,6 +32,7 @@ import i18next from '@/library/i18n';
 import { axios } from '@/library/_axios';
 import { errorText } from '@/library/errorText';
 import CanvasPageView from '@/components/Canvas/CanvasPageView';
+import CanvasPageRoute from '@/pages/canvas/[canvasId]/[pageId]';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -119,6 +120,23 @@ it('본문이 같아도 문서·이슈 배지·태스크 클릭은 최신 패널
     [{ type: 'task', data: { branchId: '5', taskId: '11' } }],
   ]);
   expect(router.push).not.toHaveBeenCalled();
+});
+
+it('주석에서 문서를 미리보다 상단 댓글 버튼으로 돌아와도 작성 중인 답글이 남는다', async () => {
+  const content = '<p><span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span></p>';
+  threads = [{ ...OPEN_MINE, replies: [reply(501, ME, content)] }];
+  globalThis.__ROUTER = { query: { canvasId: '3', pageId: '9', comment: '41' }, push: vi.fn(), replace: vi.fn() };
+  await act(async () => root.render(<CanvasPageRoute />));
+  await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn'));
+  const draft = () => document.querySelector('.AnnotationSidebar__ReplyEditor .ProseMirror');
+  act(() => { draft().editor.commands.insertContent('답글 초안'); });
+  await click(sidebar().querySelector('[data-doc-ref]'));
+  const toggle = document.querySelector('.CanvasPageView__Badge').closest('button');
+  await click(toggle);
+  expect(draft()?.textContent).toBe('답글 초안');
+  expect(activeCard()).toBe('41');
+  await click(toggle);
+  expect(sidebar()).toBeNull();
 });
 
 it('댓글 패널을 열어도 코드 강조·수식·북마크를 유지하고 실제 본문 변경은 다시 반영한다', async () => {

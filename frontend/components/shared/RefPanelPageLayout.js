@@ -11,10 +11,8 @@ export function usePageScrollElement() {
 
 /**
  * 풀페이지 라우트(canvas·task·issue)용 레이아웃 — 본문 + 우측 ref 패널.
- * useRefPreview를 자체 보유하므로 라우트는 칩 클릭 상태를 신경 쓸 필요가 없고,
- * children을 element로 넘기면(참조가 고정됨) 칩 클릭으로 패널이 열려도 본문은
- * 리렌더되지 않는다. 읽기 모드 폴백(canvas의 onRefClick)이 필요한 라우트는
- * children을 함수로 넘겨 setPreviewRef를 받는다.
+ * children을 element로 넘기면 칩 클릭으로 패널이 열려도 본문은 리렌더되지 않는다.
+ * 본문에서 패널을 여닫는 캔버스는 함수로 넘겨 setPreviewRef와 현재 열린 대상을 받는다.
  *
  * scrollTopButton: 본문 영역 우하단 맨 위로 버튼(canvas·task 라우트). 버튼은 스크롤하지 않는
  * __MainWrap에 붙어 본문 영역을 따라간다 — ref 패널이 열려 본문이 좁아져도 그 오른쪽 아래에 있다.
@@ -31,7 +29,7 @@ export default function RefPanelPageLayout({ children, scrollTopButton = false }
       <div ref={setWrapEl} className="RefPanelPageLayout__MainWrap">
         <div ref={setMainEl} className="RefPanelPageLayout__Main">
           <PageScrollContext.Provider value={mainEl}>
-            {typeof children === 'function' ? children(setPreviewRef) : children}
+            {typeof children === 'function' ? children(setPreviewRef, previewRef) : children}
           </PageScrollContext.Provider>
         </div>
         {scrollTopButton && <ScrollTopButton scrollEl={mainEl} regionEl={wrapEl} />}

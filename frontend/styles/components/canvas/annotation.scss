@@ -76,11 +76,9 @@
   }
 }
 
-// 닫으면 작성 중인 답글로 돌아올 수 있도록 주석을 유지한 채 미리보기를 그 위에 띄운다.
-@media (min-width: $bp-mobile) {
-  .RefPanelPageLayout:has(.AnnotationSidebar) > .RefPreviewPanel {
-    z-index: 201;
-  }
+// 미리보기보다 주석이 넓어도 가장자리가 클릭되지 않게 숨기고, 작성 중인 답글은 유지한다.
+.RefPanelPageLayout:has(> .RefPreviewPanel) .AnnotationSidebar {
+  visibility: hidden;
 }
 
 // 사이드바 패널
@@ -265,6 +263,12 @@
     margin-left: auto;
   }
 
+  // 저장된 주석과 작성 중인 답글 모두 본문과 같은 종료 색을 쓴다.
+  .issue-ref .ref-chip__badge--closed {
+    background: color-mix(in srgb, var(--color-text) 6%, transparent);
+    color: $color-text-secondary;
+  }
+
   &__ReplyContent {
     font-size: $font-size-sm;
     color: $color-text;
@@ -284,7 +288,6 @@
       white-space: nowrap;
 
       &--open { background: $color-status-in-progress-bg; color: $color-status-in-progress; }
-      &--closed { background: $color-success-bg; color: $color-success; }
     }
 
     p {
