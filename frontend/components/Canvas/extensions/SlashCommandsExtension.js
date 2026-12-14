@@ -135,6 +135,8 @@ const SlashCommandsExtension = Extension.create({
               popup.style.left = `${Math.min(coords.left, window.innerWidth - 320)}px`;
               popup.style.top = `${coords.bottom + 4}px`;
               popup.style.zIndex = '500';
+              // 머리글·목록 여백을 눌러도 태스크 설명이 저장되지 않도록 편집기 포커스를 유지한다.
+              popup.addEventListener('mousedown', (event) => event.preventDefault());
               document.body.appendChild(popup);
               requestAnimationFrame(() => {
                 if (!popup) return;

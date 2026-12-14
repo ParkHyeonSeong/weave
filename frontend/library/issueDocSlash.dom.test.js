@@ -163,6 +163,34 @@ it.each(['/', '/d', '/i'])('태스크 설명에 %s를 쓴 채 메뉴 밖으로 �
   expect(onSave.mock.calls).toEqual([[`<p>초안 ${command}</p>`]]);
 });
 
+it.each([
+  ['머리글', '.SlashCommandMenu__Header'],
+  ['목록 여백', '.SlashCommandMenu__List'],
+])('태스크 설명에서 슬래시 메뉴 %s을 눌러도 이어 입력하고 명령을 선택할 수 있다', async (_, selector) => {
+  const onSave = vi.fn();
+  const editor = await mount(<TaskDescriptionEditor branchId={3} onSave={onSave} />);
+  const mouseDown = (target) => act(() => {
+    // jsdom에서는 mousedown이 취소되지 않아도 자동으로 blur가 발생하지 않는다.
+    const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    if (target.dispatchEvent(event)) document.activeElement.blur();
+  });
+  await type(editor, '초안 /');
+  mouseDown(document.querySelector(selector));
+  await advance(32);
+  expect(onSave).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(editor.view.dom);
+  expect(editor.getText()).toBe('초안 /');
+
+  await type(editor, 'd');
+  mouseDown(document.querySelector('.SlashCommandMenu__Item'));
+  await advance(32);
+  expect(document.activeElement).toBe(document.querySelector('.DocRefPopup input'));
+  expect(onSave).not.toHaveBeenCalled();
+  mouseDown(document.body);
+  await advance(32);
+  expect(onSave.mock.calls).toEqual([['<p>초안 </p>']]);
+});
+
 it('태스크 설명에서 빈 검색을 지워 메뉴로 돌아오면 편집을 유지하고 바깥에서 저장한다', async () => {
   const onSave = vi.fn();
   const editor = await mount(<TaskDescriptionEditor branchId={3} onSave={onSave} />);
