@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/router';
 import { ArrowLeft, CircleDot, MoreHorizontal, Pencil, Copy, Trash2, XCircle, CheckCircle2 } from 'lucide-react';
@@ -20,13 +20,18 @@ export default function TaskIssueDetail() {
   const { formatTimestamp, formatRelative } = useDateFormat();
   const router = useRouter();
   const { id: branchId, taskId, issueId } = router.query;
+  const issueUrl = branchId && taskId && issueId
+    ? `/branches/${branchId}/tasks/${taskId}/issues/${issueId}`
+    : null;
 
   const [issue, setIssue] = useState(null);
   const [comments, setComments] = useState([]);
   const [timeline, setTimeline] = useState([]);
   const [composerEmpty, setComposerEmpty] = useState(true);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [pendingWrite, setPendingWrite] = useState(null);
+  const submitting = pendingWrite === 'reply';
+  const busy = pendingWrite !== null;
 
   // 제목/본문 편집
   const [editingTitle, setEditingTitle] = useState(false);
@@ -57,9 +62,7 @@ export default function TaskIssueDetail() {
     ? JSON.parse(sessionStorage.getItem('profile') || '{}')
     : {};
 
-  // IssueEditor.getHTML()은 raw 파싱 실패(방어) 시 throw한다 — 4개 호출부(전환/본문/댓글
-  // 추가/댓글 수정) 공용으로 여기서 흡수해 null 반환. 호출부는 null이면 저장/전송하지 않는다
-  // (RawModeBadge가 이미 편집기 안에서 실패를 안내하므로 여기선 조용히 중단).
+  // 원문 파싱 실패는 RawModeBadge가 안내한다. null이면 저장과 상태 전환을 중단한다.
   const safeGetHTML = (ref) => {
     try {
       return ref.current?.getHTML() || '';
@@ -68,48 +71,62 @@ export default function TaskIssueDetail() {
     }
   };
 
-  const fetchIssue = async () => {
-    if (!branchId || !taskId || !issueId) return;
-    setLoading(true);
+  // 같은 이슈의 재조회 중 타임라인을 내리면 렌더링된 수식과 편집 중인 초안도 사라진다.
+  const fetchIssue = useCallback(async () => {
     try {
-      const res = await axios.get(`/branches/${branchId}/tasks/${taskId}/issues/${issueId}`);
-      if (res.data.status) {
-        setIssue(res.data.issue);
-        setComments(res.data.comments || []);
-        setTimeline(res.data.timeline || []);
-      }
-    } catch {}
-    setLoading(false);
-  };
+      const { data } = await axios.get(issueUrl);
+      if (!data.status || !data.issue) return false;
+      setIssue(data.issue);
+      setComments(data.comments || []);
+      setTimeline(data.timeline || []);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [issueUrl]);
 
   useEffect(() => {
-    fetchIssue();
-  }, [branchId, taskId, issueId]);
+    if (issueUrl) fetchIssue();
+  }, [issueUrl, fetchIssue]);
 
-  // 상태 전환 (+선택 댓글) — close/reopen 공통
-  const transition = async (kind) => {            // kind: 'close' | 'reopen'
-    if (submitting) return;
-    // 클릭 시점에 에디터를 직접 읽어 composerEmpty stale state 리스크 제거
-    const isEmpty = newCommentRef.current?.isEmpty() ?? true;
-    let html = null;
-    if (!isEmpty) {
-      html = safeGetHTML(newCommentRef);
-      if (html === null) return; // 파싱 실패 — 전환도 댓글도 진행하지 않음
-    }
-    setSubmitting(true);
+  // 댓글 등록 후 늦게 도착한 조회 결과가 그사이 저장한 수정·삭제를 되돌리지 않도록 한다.
+  const runEdit = async (edit, ...args) => {
+    if (busy) return;
+    setPendingWrite('edit');
     try {
-      const res = await axios.post(
-        `/branches/${branchId}/tasks/${taskId}/issues/${issueId}/${kind}`,
-        html ? { comment: html } : {}
-      );
-      if (res.data.status) {
-        newCommentRef.current?.clearContent();
-        setComposerEmpty(true);
-        fetchIssue();
+      await edit(...args);
+    } finally {
+      setPendingWrite(null);
+    }
+  };
+
+  const submitReply = async (action) => {
+    if (busy) return;
+    // 상태 전환은 댓글 없이도 가능하다. 클릭 시점의 입력을 직접 읽는다.
+    const isComment = action === 'comments';
+    const isEmpty = newCommentRef.current?.isEmpty() ?? true;
+    if (isComment && isEmpty) return;
+    const html = isEmpty ? '' : safeGetHTML(newCommentRef);
+    if (html === null) return;
+    const payload = isComment ? { content: html } : html ? { comment: html } : {};
+    setPendingWrite('reply');
+    setRefreshFailed(false);
+    try {
+      const { data } = await axios.post(`${issueUrl}/${action}`, payload);
+      if (!data.status) return;
+      newCommentRef.current?.clearContent();
+      setComposerEmpty(true);
+      if (!isComment) {
+        setIssue((prev) => ({ ...prev, status: action === 'close' ? 'closed' : 'open' }));
         window.dispatchEvent(new Event('issue:updated'));
       }
-    } catch {}
-    setSubmitting(false);
+      const refreshed = await fetchIssue();
+      setRefreshFailed(!refreshed);
+    } catch {
+      // 저장에 실패하면 입력한 댓글을 유지한다.
+    } finally {
+      setPendingWrite(null);
+    }
   };
 
   // 제목 저장
@@ -119,7 +136,7 @@ export default function TaskIssueDetail() {
       return;
     }
     try {
-      const res = await axios.patch(`/branches/${branchId}/tasks/${taskId}/issues/${issueId}`, {
+      const res = await axios.patch(issueUrl, {
         title: titleValue.trim(),
       });
       if (res.data.status) {
@@ -144,7 +161,7 @@ export default function TaskIssueDetail() {
       return;
     }
     try {
-      const res = await axios.patch(`/branches/${branchId}/tasks/${taskId}/issues/${issueId}`, {
+      const res = await axios.patch(issueUrl, {
         body: val,
       });
       if (res.data.status) {
@@ -154,26 +171,6 @@ export default function TaskIssueDetail() {
     setEditingBody(false);
   };
 
-  // 댓글 추가
-  const handleAddComment = async () => {
-    const isEmpty = newCommentRef.current?.isEmpty();
-    if (isEmpty || submitting) return;
-    const html = safeGetHTML(newCommentRef);
-    if (html === null) return; // 파싱 실패 — 제출하지 않음
-    setSubmitting(true);
-    try {
-      const res = await axios.post(`/branches/${branchId}/tasks/${taskId}/issues/${issueId}/comments`, {
-        content: html,
-      });
-      if (res.data.status) {
-        newCommentRef.current?.clearContent();
-        setComposerEmpty(true);
-        fetchIssue();
-      }
-    } catch {}
-    setSubmitting(false);
-  };
-
   // 댓글 수정
   const saveComment = async (commentId) => {
     const isEmpty = commentEditorRef.current?.isEmpty();
@@ -181,10 +178,7 @@ export default function TaskIssueDetail() {
     const html = safeGetHTML(commentEditorRef);
     if (html === null) return; // 파싱 실패 — 편집 상태 유지(저장 안 함)
     try {
-      const res = await axios.patch(
-        `/branches/${branchId}/tasks/${taskId}/issues/${issueId}/comments/${commentId}`,
-        { content: html }
-      );
+      const res = await axios.patch(`${issueUrl}/comments/${commentId}`, { content: html });
       if (res.data.status) {
         setComments((prev) =>
           prev.map((c) => c.comment_id === commentId
@@ -201,9 +195,7 @@ export default function TaskIssueDetail() {
   // 댓글 삭제
   const deleteComment = async (commentId) => {
     try {
-      const res = await axios.delete(
-        `/branches/${branchId}/tasks/${taskId}/issues/${issueId}/comments/${commentId}`
-      );
+      const res = await axios.delete(`${issueUrl}/comments/${commentId}`);
       if (res.data.status) {
         setComments((prev) => prev.filter((c) => c.comment_id !== commentId));
         setTimeline((prev) => prev.filter((item) => !(item.kind === 'comment' && item.comment_id === commentId)));
@@ -221,7 +213,7 @@ export default function TaskIssueDetail() {
   const deleteIssue = async () => {
     setShowDeleteConfirm(false);
     try {
-      const res = await axios.delete(`/branches/${branchId}/tasks/${taskId}/issues/${issueId}`);
+      const res = await axios.delete(issueUrl);
       if (res.data.status) {
         window.dispatchEvent(new Event('issue:deleted'));
         router.push(`/branch/${branchId}/task/${taskId}`);
@@ -229,7 +221,7 @@ export default function TaskIssueDetail() {
     } catch {}
   };
 
-  if (loading || !issue) {
+  if (!issue) {
     return <div className="IssueDetail"><div className="IssueDetail__Loading">{t('common.state.loading')}</div></div>;
   }
 
@@ -263,11 +255,16 @@ export default function TaskIssueDetail() {
               className="IssueDetail__TitleInput"
               value={titleValue}
               onChange={(e) => setTitleValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditingTitle(false); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') runEdit(saveTitle);
+                if (e.key === 'Escape') setEditingTitle(false);
+              }}
               autoFocus
             />
             <div className="IssueDetail__TitleEditActions">
-              <button className="IssueDetail__TitleSaveBtn" onClick={saveTitle}>{t('common.actions.save')}</button>
+              <button className="IssueDetail__TitleSaveBtn" disabled={busy} onClick={() => runEdit(saveTitle)}>
+                {t('common.actions.save')}
+              </button>
               <button className="IssueDetail__TitleCancelBtn" onClick={() => setEditingTitle(false)}>{t('common.actions.cancel')}</button>
             </div>
           </div>
@@ -331,7 +328,7 @@ export default function TaskIssueDetail() {
                   setOpenMenuId={setOpenMenuId}
                   onCopyMarkdown={issue.body ? () => handleCopyMarkdown(issue.body) : undefined}
                   onEdit={isAuthor ? () => setEditingBody(true) : undefined}
-                  onDelete={isAuthor ? () => setShowDeleteConfirm(true) : undefined}
+                  onDelete={isAuthor && !busy ? () => setShowDeleteConfirm(true) : undefined}
                   deleteLabel={t('branchTasks.issue.deleteIssue')}
                 />
               )}
@@ -348,7 +345,9 @@ export default function TaskIssueDetail() {
                   branchId={branchId}
                 />
                 <div className="IssueDetail__CardEditActions">
-                  <button className="IssueDetail__SaveBtn" onClick={saveBody}>{t('branchTasks.issue.update')}</button>
+                  <button className="IssueDetail__SaveBtn" disabled={busy} onClick={() => runEdit(saveBody)}>
+                    {t('branchTasks.issue.update')}
+                  </button>
                   <button className="IssueDetail__CancelBtn" onClick={() => setEditingBody(false)}>{t('common.actions.cancel')}</button>
                 </div>
               </div>
@@ -409,7 +408,7 @@ export default function TaskIssueDetail() {
                       setOpenMenuId={setOpenMenuId}
                       onCopyMarkdown={() => handleCopyMarkdown(comment.content)}
                       onEdit={isCommentAuthor ? () => setEditingCommentId(comment.comment_id) : undefined}
-                      onDelete={isCommentAuthor ? () => deleteComment(comment.comment_id) : undefined}
+                      onDelete={isCommentAuthor && !busy ? () => runEdit(deleteComment, comment.comment_id) : undefined}
                       deleteLabel={t('common.actions.delete')}
                     />
                   )}
@@ -426,7 +425,9 @@ export default function TaskIssueDetail() {
                       branchId={branchId}
                     />
                     <div className="IssueDetail__CardEditActions">
-                      <button className="IssueDetail__SaveBtn" onClick={() => saveComment(comment.comment_id)}>{t('branchTasks.issue.update')}</button>
+                      <button className="IssueDetail__SaveBtn" disabled={busy} onClick={() => runEdit(saveComment, comment.comment_id)}>
+                        {t('branchTasks.issue.update')}
+                      </button>
                       <button className="IssueDetail__CancelBtn" onClick={() => setEditingCommentId(null)}>{t('common.actions.cancel')}</button>
                     </div>
                   </div>
@@ -462,8 +463,8 @@ export default function TaskIssueDetail() {
             <button
               type="button"
               className={`IssueDetail__StatusToggle IssueDetail__StatusToggle--${issue.status === 'open' ? 'close' : 'reopen'}`}
-              onClick={() => transition(issue.status === 'open' ? 'close' : 'reopen')}
-              disabled={submitting}
+              onClick={() => submitReply(issue.status === 'open' ? 'close' : 'reopen')}
+              disabled={busy}
             >
               {issue.status === 'open' ? <XCircle size={14} /> : <CircleDot size={14} />}
               {issue.status === 'open'
@@ -473,19 +474,22 @@ export default function TaskIssueDetail() {
             <button
               type="button"
               className="IssueDetail__ReplySubmit"
-              onClick={handleAddComment}
-              disabled={submitting || composerEmpty}
+              onClick={() => submitReply('comments')}
+              disabled={busy || composerEmpty}
             >
               {submitting ? t('branchTasks.issue.commenting') : t('branchTasks.issue.comment')}
             </button>
           </div>
+          {refreshFailed && (
+            <p className="IssueDetail__MetaText" role="alert">{t('branchTasks.issue.refreshFailed')}</p>
+          )}
         </div>
       </div>
 
       <ConfirmModal
         isOpen={showDeleteConfirm}
         onClose={() => setShowDeleteConfirm(false)}
-        onConfirm={deleteIssue}
+        onConfirm={() => runEdit(deleteIssue)}
         title={t('branchTasks.issue.deleteTitle')}
         message={t('branchTasks.issue.deleteConfirm', { title: issue.title })}
         confirmLabel={t('common.actions.delete')}

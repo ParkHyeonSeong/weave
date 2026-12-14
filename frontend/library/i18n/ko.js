@@ -1663,6 +1663,7 @@ const ko = {
       closeWithComment: '댓글 남기고 닫기',
       reopenIssue: '이슈 다시 열기',
       commentAndReopen: '댓글 남기고 다시 열기',
+      refreshFailed: '변경 내용은 저장됐지만 최신 이슈 내용을 불러오지 못했습니다.',
       comment: '댓글 등록',
       commenting: '등록 중...',
       deleteTitle: '이슈 삭제',

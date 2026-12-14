@@ -1664,6 +1664,7 @@ const en = {
       closeWithComment: 'Close with comment',
       reopenIssue: 'Reopen issue',
       commentAndReopen: 'Comment and reopen',
+      refreshFailed: 'Your changes were saved, but the latest issue details could not be loaded.',
       comment: 'Comment',
       commenting: 'Commenting...',
       deleteTitle: 'Delete Issue',
