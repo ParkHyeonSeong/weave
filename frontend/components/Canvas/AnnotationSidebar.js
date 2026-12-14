@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { X, Check, RotateCcw, Trash2, MoreHorizontal, MessageSquare, Pencil } from 'lucide-react';
 import { sanitizeHtml } from '@/library/sanitize';
 import { useRefHydration } from '@/library/refHydration';
+import { openRefChipPanel } from '@/library/refUrl';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { useTranslation } from 'react-i18next';
 import Avatar from '@/components/common/Avatar';
@@ -264,6 +265,7 @@ export default function AnnotationSidebar({
                     <div
                       className="AnnotationSidebar__ReplyContent"
                       dangerouslySetInnerHTML={{ __html: sanitizeHtml(reply.content) }}
+                      onClick={(e) => openRefChipPanel(e, ['doc', 'issue'])}
                     />
                   )}
                 </div>

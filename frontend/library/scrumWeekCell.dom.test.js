@@ -2,7 +2,7 @@
 //
 // 한 주 보기 칸(ScrumWeekCell)의 두 모양(스펙 §6.3): 넓게 보는 요일 = 편집 칸, 나머지 = 읽기 전용 요약 칸.
 // 칸 편집기(ScrumCell)는 가짜로 바꿔 "편집 가능으로 넘겼는가"와 칸 안 클릭이 요일을 넓히는가만 본다.
-// 가짜 칸 안에는 요약 칸에서 원래 동작을 지켜야 하는 링크·태스크 칩·문서 칩과, 체크리스트 체크박스(TipTap TaskItem처럼
+// 가짜 칸 안에는 요약 칸에서 원래 동작을 지켜야 하는 링크·태스크·문서·이슈 칩과, 체크리스트 체크박스(TipTap TaskItem처럼
 // label > input + span)를 둔다.
 // jsdom에는 배치가 없어 크기가 전부 0이다 — 넘침('더 보기')은 한 테스트에서만 크기를 흉내 내 버튼 배선을 보고,
 // 실제 배치에서의 넘침 판정은 브라우저에서 본다.
@@ -21,6 +21,7 @@ vi.mock('@/components/Scrum/ScrumCell', () => ({
             PRO-1 칩<span className="ref-chip__badge" data-part="badge">Done</span>
           </span>
           <span className="doc-ref" data-doc-ref="true" data-part="doc">설계 문서</span>
+          <span className="issue-ref" data-issue-ref="true" data-part="issue">PRO-1 오류</span>
         </p>
         <ul data-type="taskList">
           <li data-type="taskItem">
@@ -139,6 +140,7 @@ describe('ScrumWeekCell', () => {
     click(part('link'));
     click(part('badge'));   // 칩 안쪽(상태 배지)에서 시작한 클릭도 칩 클릭이다
     click(part('doc'));
+    click(part('issue'));
     expect(onFocus).not.toHaveBeenCalled();
   });
 

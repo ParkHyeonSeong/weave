@@ -2,6 +2,8 @@ import { useEffect, useRef, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { taskRefPluginKey } from '@/components/Canvas/extensions/TaskRefExtension';
+import { docRefPluginKey } from '@/components/Canvas/extensions/DocRefExtension';
+import { issueRefPluginKey } from '@/components/Canvas/extensions/IssueRefExtension';
 import { slashCommandPluginKey } from '@/components/Canvas/extensions/SlashCommandsExtension';
 import { mathEditPluginKey } from '@/components/Canvas/extensions/mathExtensions';
 import CanvasEditorToolbar from '@/components/Canvas/CanvasEditorToolbar';
@@ -13,6 +15,14 @@ import RawMarkdownEditor from '@/components/common/RawMarkdownEditor';
 import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode } from '@/library/rawMode';
 import { WEAVE_CORE_EXTENSION_OPTIONS } from '@/library/editorCoreOptions';
+
+function hasActivePopup(state) {
+  return slashCommandPluginKey.getState(state)?.active ||
+    taskRefPluginKey.getState(state)?.active ||
+    docRefPluginKey.getState(state)?.active ||
+    issueRefPluginKey.getState(state)?.active ||
+    mathEditPluginKey.getState(state)?.active;
+}
 
 export default function TaskDescriptionEditor({ content, onSave, branchId }) {
   const { t } = useTranslation();
@@ -49,12 +59,7 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
       // 슬래시 메뉴/ref 검색 팝업이 열려 있는 동안의 blur는 팝업 input으로의
       // 포커스 이동이다 — 저장/종료 트리거가 아님. 팝업이 닫히면 에디터로
       // 포커스가 돌아오고, 이후의 진짜 blur에서 저장된다.
-      const st = editor.state;
-      if (
-        taskRefPluginKey.getState(st)?.active ||
-        slashCommandPluginKey.getState(st)?.active ||
-        mathEditPluginKey.getState(st)?.active
-      ) return;
+      if (hasActivePopup(editor.state)) return;
       if (savedRef.current) return;
       savedRef.current = true;
       if (editor.isEmpty) {
@@ -73,25 +78,22 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
   // 포커스를 못 받았으면(=Esc/칩 선택이 아닌 dismiss) 바깥 클릭과 동일하게 저장한다.
   useEffect(() => {
     if (!editor) return;
-    let wasRefActive = false;
+    // 검색 중 부모가 새 onSave를 넘겨도 다음 닫힘을 놓치지 않는다.
+    let wasPopupActive = hasActivePopup(editor.state);
     const handleTransaction = ({ editor: ed }) => {
-      const st = ed.state;
-      const refActive =
-        taskRefPluginKey.getState(st)?.active ||
-        slashCommandPluginKey.getState(st)?.active ||
-        mathEditPluginKey.getState(st)?.active;
+      const popupActive = hasActivePopup(ed.state);
       // exitRaw()의 setContent(전체 doc 교체)도 이 핸들러를 동기 통과한다 — 그때는
       // isRawRef.current가 아직 true(exitRaw가 setContent 다음 줄에서 false로
       // 내림)라 여기서 걸러진다. setTimeout 안의 isRawRef.current는 실행 시점엔
       // 이미 false로 내려가 있어 무력하므로, 예약 여부를 여기서 동기적으로 가른다.
-      if (wasRefActive && !refActive && !isRawRef.current) {
+      if (wasPopupActive && !popupActive && !isRawRef.current) {
         setTimeout(() => {
           if (editor.isDestroyed || editor.isFocused || savedRef.current || isRawRef.current) return;
           savedRef.current = true;
           onSave(editor.isEmpty ? null : editor.getHTML());
         }, 0);
       }
-      wasRefActive = !!refActive;
+      wasPopupActive = popupActive;
     };
     editor.on('transaction', handleTransaction);
     return () => editor.off('transaction', handleTransaction);

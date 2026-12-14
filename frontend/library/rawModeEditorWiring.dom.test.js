@@ -20,6 +20,8 @@ vi.mock('@/components/common/RawMarkdownEditor', () => ({ default: (props) => { 
 import i18next from '@/library/i18n';
 import IssueEditor from '@/components/Branch/Tasks/IssueEditor';
 import TaskDescriptionEditor from '@/components/Branch/Tasks/TaskDescriptionEditor';
+import { docRefPluginKey } from '@/components/Canvas/extensions/DocRefExtension';
+import { issueRefPluginKey } from '@/components/Canvas/extensions/IssueRefExtension';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,6 +46,35 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   await i18next.changeLanguage('en');
+});
+
+it.each([
+  ['문서', docRefPluginKey, '.DocRefPopup'],
+  ['이슈', issueRefPluginKey, '.IssueRefPopup'],
+])('태스크 설명에서 %s 검색 중 원문으로 전환하면 팝업만 닫고 초안을 유지한다', async (_, key, selector) => {
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+  const onSave = vi.fn();
+  await act(async () => root.render(<TaskDescriptionEditor content="<p>초안</p>" onSave={onSave} branchId={10} />));
+  const editor = document.querySelector('.ProseMirror').editor;
+  editor.view.coordsAtPos = () => ({ left: 0, right: 0, top: 0, bottom: 0 });
+  await act(async () => { editor.view.dispatch(editor.state.tr.setMeta(key, { active: true, from: 1 })); });
+  expect(document.querySelector(selector)).not.toBeNull();
+  await act(async () => rawToggle().click());
+  expect(document.querySelector(selector)).toBeNull();
+  expect(RAW.props.value).toBe('초안');
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+it('문서와 이슈를 원문으로 왕복해도 각각의 대상과 기존 일반 링크가 남는다', async () => {
+  const issue = '<span data-issue-ref="true" data-branch-id="5" data-task-id="11" data-issue-id="31" data-title="오류" data-display-id="WV-11"></span>';
+  const ref = createRef();
+  await act(async () => root.render(<IssueEditor ref={ref} content={CONTENT() + `<p>${issue}</p>`} rawModeEnabled branchId={10} />));
+  await act(async () => rawToggle().click());
+  await act(async () => document.querySelector('button[title="Rich text 편집으로 전환"]').click());
+  const html = ref.current.getHTML();
+  expect(seq(html)).toBe('CL');
+  expect(html).toContain('data-page-id="77" data-canvas-id="5"');
+  expect(html).toContain('data-issue-id="31" data-task-id="11" data-branch-id="5"');
 });
 
 it('IssueEditor: 원문에서 첫 줄(칩)을 지우고 저장하면 남은 일반 링크는 일반 링크다', async () => {

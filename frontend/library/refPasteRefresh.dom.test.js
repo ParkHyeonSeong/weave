@@ -141,9 +141,24 @@ describe('붙여넣은 칩을 서버 현재 상태로 갱신', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('캔버스: 태스크·이슈 칩을 함께 갱신한다', async () => {
+  it('스크럼 셀에 이슈 URL을 붙이면 상위 태스크가 아닌 이슈가 열린다', async () => {
+    const editor = makeYEditor(scrum);
+    const url = 'https://weave.test/branch/5/task/11/issue/31';
+    axios.get.mockResolvedValueOnce({ data: { status: true, issue: { title: '로그인 오류', status: 'closed' } } });
+    editor.view.pasteText(url, {
+      clipboardData: { getData: (type) => type === 'text/plain' ? url : '' },
+      preventDefault() {},
+    });
+    await flush();
+    expect(refAttrs(editor, 'taskRef')).toEqual([]);
+    expect(refAttrs(editor, 'issueRef')).toMatchObject([
+      { branchId: 5, taskId: 11, issueId: 31, title: '로그인 오류', status: 'closed' },
+    ]);
+  });
+
+  it.each([['캔버스', canvas], ['스크럼', scrum]])('%s: 태스크·이슈 칩을 함께 갱신한다', async (_, build) => {
     axios.post.mockResolvedValue(refStatus({ 5: FRESH_TASK }, { 9: { title: '이슈 새 제목', status: 'closed' } }));
-    const editor = makeYEditor(canvas);
+    const editor = makeYEditor(build);
     pasteHtml(editor, copyHtml(canvas, `<p>${STALE_TASK} ${STALE_ISSUE}</p>`));
     await flush();
     expect(axios.post).toHaveBeenCalledWith('/ref-status', { task_ids: [5], issue_ids: [9] });

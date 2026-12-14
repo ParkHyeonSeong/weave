@@ -37,10 +37,10 @@ const baseExtensions = [
   ...checklistExtensions({ nested: true }),
   CalloutExtension,
   TaskRefNode,
-  IssueRefNode, // 서버가 저장한 이슈·문서 칩 보존(슬래시 명령은 추가 안 함)
+  IssueRefNode,
   DocRefNode,
   RawAutoChipAttribute, // 같은 편집 동안 원문이 만든 칩 표시(저장 HTML에는 없음) — 원문 모드 A안
-  SlashCommandsExtension.configure({ enabled: ['/t', '/ta', '/m'] }),
+  SlashCommandsExtension.configure({ enabled: ['/t', '/ta', '/d', '/i', '/m'] }),
   ResizableImage,
   MermaidExtension,
   ...mathExtensions(),

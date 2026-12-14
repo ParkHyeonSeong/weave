@@ -130,6 +130,37 @@ describe('입력창의 @ 멘션은 이 캔버스 멤버를 찾는다', () => {
   });
 });
 
+it('저장된 주석과 답글의 문서·이슈를 열 때 카드 선택과 답글 초안을 건드리지 않는다', async () => {
+  const first = '<p>본문 <span data-doc-ref="true" data-canvas-id="3" data-page-id="9">현재 문서</span></p>';
+  const second = '<p><span data-doc-ref="true" data-canvas-id="5" data-page-id="77">다른 문서</span> '
+    + '<span data-issue-ref="true" data-branch-id="5" data-task-id="11" data-issue-id="31">로그인 오류'
+    + '<span data-ref-badge="true">Closed</span></span></p>';
+  await render({ annotations: [thread(41, 'open', [reply(501, ME, first), reply(502, KIM, second)])] });
+  await click(btn('Reply', card(41)));
+  const draft = () => editorIn('.AnnotationSidebar__ReplyEditor');
+  await act(async () => { draft().commands.setContent('<p>작성 중</p>'); });
+  const events = [];
+  const onRef = (event) => events.push(event.detail);
+  window.addEventListener('canvas:ref_click', onRef);
+  try {
+    await click(card(41).querySelector('[data-page-id="9"]'));
+    await click(card(41).querySelector('[data-page-id="77"]'));
+    await click(card(41).querySelector('[data-ref-badge]'));
+    expect(events).toEqual([
+      { type: 'doc', data: { canvasId: '3', pageId: '9' } },
+      { type: 'doc', data: { canvasId: '5', pageId: '77' } },
+      { type: 'issue', data: { branchId: '5', taskId: '11', issueId: '31' } },
+    ]);
+    expect(props.onAnnotationSelect).not.toHaveBeenCalled();
+    expect(draft().getHTML()).toBe('<p>작성 중</p>');
+    await click(card(41).querySelector('.AnnotationSidebar__ReplyContent p'));
+    expect(props.onAnnotationSelect).toHaveBeenCalledWith(41);
+    expect(events).toHaveLength(3);
+  } finally {
+    window.removeEventListener('canvas:ref_click', onRef);
+  }
+});
+
 describe('내 답글 수정', () => {
   it('⋯는 내 답글에만 있고, 수정 → 저장하면 고친 HTML로 onUpdateReply를 부르고 편집창을 닫는다', async () => {
     await render();

@@ -331,6 +331,7 @@ $week-compact-line: 20px;   // 요약 칸 한 줄 높이 — 최대 9줄
   .ScrumCell ul[data-type='taskList'] li[data-type='taskItem'] { margin:0; align-items:center; }
   .ScrumCell .ref-chip__badge { display:none; }
   .ScrumCell .task-ref,
+  .ScrumCell .issue-ref,
   .ScrumCell .doc-ref { line-height:inherit; }
 }
 .ScrumWeekCell--compact.is-overflowing .ScrumWeekCell__Clip {
@@ -658,11 +659,12 @@ $retro-panes-min: 600px;   // 사람 카드의 세 칸이 나란히 서는 최�
 }
 
 // =========================================================================
-// 셀 내 인라인 칩 (task/doc 참조 + @mention) — Canvas와 동일한 디자인.
+// 셀 내 인라인 칩 (태스크·문서·이슈 참조와 @멘션)
 // Canvas 칩 스타일은 에디터 컨테이너 스코프라 스크럼 셀엔 안 입혀져서 여기서 재현.
 // 그리드 셀과 회고 셀 모두 .ScrumCell 이라 한 번에 적용됨.
 // =========================================================================
 .ScrumCell {
+  @include issue-ref-chip;
   .ProseMirror p { margin: 3px 0; }
   ul, ol { margin:4px 0; padding-left:1.2em; }
   ul[data-type="taskList"] {

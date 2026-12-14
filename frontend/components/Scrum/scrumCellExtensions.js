@@ -7,6 +7,7 @@ import YUndoRedo from '@/components/Canvas/extensions/YUndoRedo';
 import { checklistExtensions } from '@/components/Canvas/extensions/checklistExtension';
 import TaskRefNode from '@/components/Canvas/extensions/TaskRefExtension';
 import DocRefNode from '@/components/Canvas/extensions/DocRefExtension';
+import IssueRefNode from '@/components/Canvas/extensions/IssueRefExtension';
 import MentionNode from '@/components/Canvas/extensions/MentionExtension';
 import SlashCommandsExtension from '@/components/Canvas/extensions/SlashCommandsExtension';
 import { BookmarkPasteExtension } from '@/components/Canvas/extensions/BookmarkPastePlugin';
@@ -31,8 +32,9 @@ export function buildScrumCellExtensions({ placeholder, members } = {}) {
     ...checklistExtensions({ nested: false }),
     TaskRefNode,
     DocRefNode,
+    IssueRefNode,
     MentionNode.configure({ members }),
-    SlashCommandsExtension.configure({ enabled: ['/t', '/ta', '/d', '/m'] }),
+    SlashCommandsExtension.configure({ enabled: ['/t', '/ta', '/d', '/i', '/m'] }),
     BookmarkPasteExtension,
     RefPasteRefreshExtension, // 붙여넣은 칩 상태를 서버 현재값으로 갱신
     ...mathExtensions(),

@@ -2,8 +2,7 @@ import re
 
 from pycrdt import Doc, XmlElement, XmlFragment, XmlText
 
-# 칩(인라인 참조/멘션) 노드 — TipTap 노드명과 일치 (taskRef/docRef/mention).
-# issueRef는 현재 셀 에디터엔 없지만 방어적으로 포함.
+# 프론트엔드 scrumCellContent.js의 CHIP_NODE_NAMES와 같은 기준으로 작성 여부를 판정한다.
 _CHIP_RE = re.compile(r'<\s*(taskRef|docRef|issueRef|mention)\b', re.I)
 _TAG_RE = re.compile(r'<[^>]*>')
 

@@ -140,8 +140,7 @@ $bp-desktop: 1024px;
 
 // -- 문서·이슈 인라인 칩 -----------------------------------------------------
 // 캔버스 본문(canvasPageView.scss .CanvasPageView__Content)의 .doc-ref·.issue-ref와 같은 모양.
-// 브랜치 읽기 화면(태스크 설명·댓글·이슈 본문·이슈 댓글), 편집기(태스크 설명·이슈 편집기·댓글 편집기), 문서·이슈 미리보기가
-// 같이 쓴다 — 서버가 링크를 칩으로 저장하면서 이 화면들에도 이슈·문서 칩이 생겼다(누르면 대상이 열린다).
+// 태스크·이슈의 읽기 화면과 편집기, 캔버스 주석, 문서·이슈 미리보기가 같이 쓴다.
 // 삭제 표시는 globals.scss .ref-chip--unresolved.
 @mixin doc-issue-ref-chips {
   // 문서 레퍼런스 인라인 칩
@@ -175,7 +174,11 @@ $bp-desktop: 1024px;
     &:hover { border-color: $color-ref-doc; }
   }
 
-  // 이슈 레퍼런스 인라인 칩
+  @include issue-ref-chip;
+}
+
+// 스크럼은 문서 칩의 여백과 아이콘이 달라 이슈 스타일만 공유한다.
+@mixin issue-ref-chip {
   .issue-ref {
     display: inline;
     -webkit-box-decoration-break: clone;

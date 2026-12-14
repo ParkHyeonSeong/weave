@@ -9,7 +9,6 @@ export function useRefSearchPopup({ url, params, pickItems, onSelect, onClose, o
   const [items, setItems] = useState([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const [loading, setLoading] = useState(false);
-  const timerRef = useRef(null);
   const inputRef = useRef(null);
   const listRef = useRef(null); // 활성 항목 스크롤 추적용 ul
   const doneRef = useRef(false); // 선택/닫기 확정 후의 blur는 무시
@@ -29,21 +28,25 @@ export function useRefSearchPopup({ url, params, pickItems, onSelect, onClose, o
     listRef.current?.children[activeIdx]?.scrollIntoView({ block: 'nearest' });
   }, [activeIdx, items]);
 
-  // 디바운스 검색
+  // 입력 직후 Enter로 이전 결과를 고르거나, 늦게 온 응답이 새 목록을 덮지 않게 한다.
   useEffect(() => {
-    clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(async () => {
-      setLoading(true);
+    let cancelled = false;
+    setItems([]);
+    setLoading(true);
+    const timer = setTimeout(async () => {
       try {
         const res = await axios.get(url, { params: { q: keyword || '', ...params } });
-        if (res.data.status) {
+        if (!cancelled && res.data.status) {
           setItems(pickItems(res.data));
           setActiveIdx(0);
         }
       } catch {}
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     }, 300);
-    return () => clearTimeout(timerRef.current);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyword, url, JSON.stringify(params)]);
 

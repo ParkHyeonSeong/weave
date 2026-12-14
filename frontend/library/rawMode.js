@@ -10,12 +10,14 @@ import { useUiPrefs } from '@/library/UiPrefsContext';
 import { hydrateEditor } from '@/library/refHydration';
 import { slashCommandPluginKey, SLASH_OFF } from '@/components/Canvas/extensions/SlashCommandsExtension';
 import { taskRefPluginKey } from '@/components/Canvas/extensions/TaskRefExtension';
+import { docRefPluginKey } from '@/components/Canvas/extensions/DocRefExtension';
+import { issueRefPluginKey } from '@/components/Canvas/extensions/IssueRefExtension';
 import { REF_OFF } from '@/components/Canvas/extensions/refSuggestion';
 import { mathEditPluginKey, MATH_EDIT_OFF } from '@/components/Canvas/extensions/MathEditExtension';
 import { mentionPluginKey, MENTION_OFF } from '@/components/Canvas/extensions/MentionExtension';
 import i18next from '@/library/i18n';
 
-// raw 진입 시 열려 있는 제안 팝업(슬래시 메뉴/taskRef 검색/수식 편집/멘션)을 닫는다.
+// raw 진입 시 열려 있는 제안 팝업(슬래시 메뉴/참조 검색/수식 편집/멘션)을 닫는다.
 // 이 플러그인들은 view.update()에서만 팝업을 destroy하는데, update()는 tr이
 // 실제로 dispatch돼야 불린다 — enterRaw()는 React state만 바꿔 EditorContent를
 // 숨길 뿐 tr을 전혀 내지 않으므로, 열려 있던 팝업(document.body에 직접 붙는 DOM)이
@@ -25,6 +27,8 @@ import i18next from '@/library/i18n';
 const POPUP_PLUGINS = [
   [slashCommandPluginKey, SLASH_OFF],
   [taskRefPluginKey, REF_OFF],
+  [docRefPluginKey, REF_OFF],
+  [issueRefPluginKey, REF_OFF],
   [mathEditPluginKey, MATH_EDIT_OFF],
   [mentionPluginKey, MENTION_OFF],
 ];

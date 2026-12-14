@@ -76,8 +76,17 @@
   }
 }
 
+// 닫으면 작성 중인 답글로 돌아올 수 있도록 주석을 유지한 채 미리보기를 그 위에 띄운다.
+@media (min-width: $bp-mobile) {
+  .RefPanelPageLayout:has(.AnnotationSidebar) > .RefPreviewPanel {
+    z-index: 201;
+  }
+}
+
 // 사이드바 패널
 .AnnotationSidebar {
+  // 별도 스크롤 영역이라 본문 헤더 높이를 상속하면 도구 모음이 주석 입력칸을 덮는다.
+  --sticky-header-h: 0px;
   position: fixed;
   top: 0;
   right: 0;
@@ -260,6 +269,23 @@
     font-size: $font-size-sm;
     color: $color-text;
     line-height: 1.6;
+
+    @include doc-issue-ref-chips;
+
+    .issue-ref .ref-chip__badge {
+      display: inline-block;
+      vertical-align: 1px;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: $font-weight-medium;
+      line-height: 1.5;
+      white-space: nowrap;
+
+      &--open { background: $color-status-in-progress-bg; color: $color-status-in-progress; }
+      &--closed { background: $color-success-bg; color: $color-success; }
+    }
 
     p {
       margin: 0;
