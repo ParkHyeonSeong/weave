@@ -19,7 +19,15 @@ vi.mock('@/library/_axios', () => ({
   refreshAccessToken: async () => null,
 }));
 vi.mock('next/router', () => ({ useRouter: () => globalThis.__ROUTER }));
-vi.mock('next/dynamic', () => ({ default: () => function DynamicStub() { return null; } }));
+vi.mock('next/dynamic', async () => {
+  const { lazy, Suspense } = await import('react');
+  return {
+    default: (load) => {
+      const Component = lazy(load);
+      return (props) => <Suspense fallback={null}><Component {...props} /></Suspense>;
+    },
+  };
+});
 vi.mock('@/library/useCollabProvider', () => ({
   default: () => ({
     ydoc: null, provider: null, status: 'connected', connectedUsers: [], connection: 'connected', pending: false,
@@ -86,6 +94,8 @@ beforeEach(() => {
     '/canvases/3/pages/9/annotations': { status: true, annotations: threads },
     '/canvases/3/pages/10': { status: true, page: { page_id: 10, type: 'document', title: 'Q', content: pageContent } },
     '/canvases/3/pages/10/annotations': { status: true, annotations: [] },
+    '/canvases/5/pages/77': { status: true, page: { title: '문서 원본', content: '<p>설계</p>' } },
+    '/branches/5/tasks/11/issues/31': { status: true, issue: { title: '이슈 원본', status: 'closed', body: '<p>로그인 오류</p>' } },
   }[u] || { status: false });
   Element.prototype.scrollIntoView = () => {};
   sessionStorage.setItem('profile', JSON.stringify({ user_id: ME, username: 'me' }));
@@ -122,17 +132,25 @@ it('본문이 같아도 문서·이슈 배지·태스크 클릭은 최신 패널
   expect(router.push).not.toHaveBeenCalled();
 });
 
-it('주석에서 문서를 미리보다 상단 댓글 버튼으로 돌아와도 작성 중인 답글이 남는다', async () => {
-  const content = '<p><span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span></p>';
+it.each([
+  ['문서', '[data-doc-ref]', '문서 원본'],
+  ['이슈', '[data-issue-ref] [data-ref-badge]', '이슈 원본'],
+])('주석의 %s 미리보기에서 상단 댓글 버튼을 누르면 패널이 닫히고 원래 스레드와 답글 초안이 남는다', async (_, chip, title) => {
+  const content = '<p><span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span> '
+    + '<span class="issue-ref" data-issue-ref="true" data-branch-id="5" data-task-id="11" data-issue-id="31" data-status="closed">'
+    + '로그인 오류<span class="ref-chip__badge ref-chip__badge--closed" data-ref-badge="true">Closed</span></span></p>';
   threads = [{ ...OPEN_MINE, replies: [reply(501, ME, content)] }];
   globalThis.__ROUTER = { query: { canvasId: '3', pageId: '9', comment: '41' }, push: vi.fn(), replace: vi.fn() };
   await act(async () => root.render(<CanvasPageRoute />));
   await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn'));
   const draft = () => document.querySelector('.AnnotationSidebar__ReplyEditor .ProseMirror');
   act(() => { draft().editor.commands.insertContent('답글 초안'); });
-  await click(sidebar().querySelector('[data-doc-ref]'));
+  await click(sidebar().querySelector(chip));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(document.querySelector('.RefPreviewPanel .RefPreviewPanel__Title')?.textContent).toBe(title);
   const toggle = document.querySelector('.CanvasPageView__Badge').closest('button');
   await click(toggle);
+  expect(document.querySelector('.RefPreviewPanel')).toBeNull();
   expect(draft()?.textContent).toBe('답글 초안');
   expect(activeCard()).toBe('41');
   await click(toggle);

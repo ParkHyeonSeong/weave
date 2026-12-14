@@ -263,8 +263,8 @@
     margin-left: auto;
   }
 
-  // 저장된 주석과 작성 중인 답글 모두 본문과 같은 종료 색을 쓴다.
-  .issue-ref .ref-chip__badge--closed {
+  // 주석 편집기가 공유하는 .TaskDescEditor__Content .tiptap의 종료 색보다 우선한다.
+  .issue-ref .ref-chip__badge.ref-chip__badge--closed {
     background: color-mix(in srgb, var(--color-text) 6%, transparent);
     color: $color-text-secondary;
   }
