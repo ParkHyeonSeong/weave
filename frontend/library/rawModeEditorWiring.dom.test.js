@@ -45,6 +45,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   await i18next.changeLanguage('en');
 });
 
@@ -52,17 +53,25 @@ it.each([
   ['문서', docRefPluginKey, '.DocRefPopup'],
   ['이슈', issueRefPluginKey, '.IssueRefPopup'],
 ])('태스크 설명에서 %s 검색 중 원문으로 전환하면 팝업만 닫고 초안을 유지한다', async (_, key, selector) => {
+  vi.useFakeTimers();
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
   const onSave = vi.fn();
   await act(async () => root.render(<TaskDescriptionEditor content="<p>초안</p>" onSave={onSave} branchId={10} />));
   const editor = document.querySelector('.ProseMirror').editor;
   editor.view.coordsAtPos = () => ({ left: 0, right: 0, top: 0, bottom: 0 });
-  await act(async () => { editor.view.dispatch(editor.state.tr.setMeta(key, { active: true, from: 1 })); });
-  expect(document.querySelector(selector)).not.toBeNull();
+  await act(async () => {
+    editor.view.focus();
+    editor.view.dispatch(editor.state.tr.setMeta(key, { active: true, from: 1 }));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+  expect(document.activeElement).toBe(document.querySelector(`${selector} input`));
   await act(async () => rawToggle().click());
+  await act(async () => { await vi.advanceTimersByTimeAsync(32); });
   expect(document.querySelector(selector)).toBeNull();
   expect(RAW.props.value).toBe('초안');
   expect(onSave).not.toHaveBeenCalled();
+  await act(async () => RAW.props.onBlur());
+  expect(onSave.mock.calls).toEqual([['<p>초안</p>']]);
 });
 
 it('문서와 이슈를 원문으로 왕복해도 각각의 대상과 기존 일반 링크가 남는다', async () => {

@@ -1,3 +1,4 @@
+import pytest
 from pycrdt import Doc, XmlElement, XmlFragment, XmlText
 
 from library.scrum_cells import cell_has_content, read_cells, write_cell_into_doc
@@ -16,16 +17,15 @@ def _written_update(key: str = KEY, text: str = "done") -> bytes:
     return doc.get_update()
 
 
-def _chip_update(key: str = KEY) -> bytes:
-    """key 셀에 칩(taskRef) 노드만 있는 빈 문단을 쓴 doc 업데이트."""
+def _chip_update(node_name: str, id_attr: str, key: str = KEY) -> bytes:
     doc = Doc()
     with doc.transaction():
         frag = doc.get(key, type=XmlFragment)
         para = XmlElement("paragraph")
         frag.children.append(para)
-        ref = XmlElement("taskRef")
+        ref = XmlElement(node_name)
         para.children.append(ref)
-        ref.attributes["taskId"] = "123"
+        ref.attributes[id_attr] = "123"
     return doc.get_update()
 
 
@@ -39,9 +39,9 @@ def test_empty_cell_no_content():
     assert cell_has_content(state, "7:3:plan") is False
 
 
-def test_chip_only_cell_has_content():
-    # 칩(taskRef)만 있고 텍스트가 없어도 '작성됨'.
-    assert cell_has_content(_chip_update(), KEY) is True
+@pytest.mark.parametrize(("node_name", "id_attr"), [("taskRef", "taskId"), ("issueRef", "issueId")])
+def test_chip_only_cell_has_content(node_name, id_attr):
+    assert cell_has_content(_chip_update(node_name, id_attr), KEY) is True
 
 
 def test_none_state_is_false():

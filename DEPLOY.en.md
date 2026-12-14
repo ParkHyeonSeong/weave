@@ -132,6 +132,10 @@ To link pull requests to tasks, create a GitHub App as described in README → [
 
 ## Updating
 
+> **When upgrading from a version without Scrum issue chips**, opening the same cell in the old version can remove new issue chips from everyone's view and the saved document, even in a read-only summary. Before updating, ask all Scrum users to wait for any unconfirmed-edit notice to clear, then close all Scrum tabs and installed app (PWA) windows on every device.
+>
+> After updating, have everyone reopen Scrum in the new version before using `/i` or pasting issue URLs or chips. Open the same Scrum cell in two browsers, insert an issue chip in one, and check that it appears in both and remains after reopening.
+
 ```bash
 cd /opt/weave
 git pull --ff-only
