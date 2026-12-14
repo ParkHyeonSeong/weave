@@ -93,6 +93,28 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+it('주석을 보며 본문이 다시 그려져도 문서와 이슈 배지 클릭은 각각 원본을 연다', async () => {
+  const content = '<p>review <span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span> '
+    + '<span data-issue-ref="true" data-branch-id="5" data-task-id="11" data-issue-id="31" data-status="closed">'
+    + '로그인 오류<span class="ref-chip__badge" data-ref-badge="true">Closed</span></span></p>';
+  const get = globalThis.__GET;
+  globalThis.__GET = (url) => url === '/canvases/3/pages/9'
+    ? { status: true, page: { page_id: 9, type: 'document', title: 'P', content } }
+    : get(url);
+  globalThis.__ROUTER = { query: { canvasId: '3', pageId: '9', comment: '41' }, push: vi.fn(), replace: vi.fn() };
+  const onRefClick = vi.fn();
+  await act(async () => root.render(<CanvasPageView onRefClick={onRefClick} />));
+  await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn'));
+  await act(async () => root.render(<CanvasPageView onRefClick={onRefClick} />));
+  const body = document.querySelector('.CanvasPageView__Content');
+  await click(body.querySelector('[data-doc-ref]'));
+  await click(body.querySelector('[data-issue-ref] .ref-chip__badge'));
+  expect(onRefClick.mock.calls).toEqual([
+    [{ type: 'doc', data: { canvasId: '5', pageId: '77' } }],
+    [{ type: 'issue', data: { branchId: '5', taskId: '11', issueId: '31' } }],
+  ]);
+});
+
 describe('댓글 알림 링크(?comment=스레드ID)', () => {
   it('문서를 열면서 댓글 패널을 열고 그 스레드를 활성화한 뒤(해결됨 탭이어도) 쿼리를 지운다', async () => {
     await mount({ canvasId: '3', pageId: '9', comment: '42' });

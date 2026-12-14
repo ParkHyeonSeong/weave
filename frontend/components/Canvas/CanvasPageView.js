@@ -13,6 +13,7 @@ import CollabStatusBadge from '@/components/shared/CollabStatusBadge';
 import { collabStatusKey } from '@/library/collabDelivery';
 import { sanitizeHtml, sanitizeSvg } from '@/library/sanitize';
 import { applyFallbackBadges, useRefHydration } from '@/library/refHydration';
+import { getRefUrl, refFromChipEl } from '@/library/refUrl';
 import PresenceBar from './PresenceBar';
 import AnnotationLayer from './AnnotationLayer';
 import AnnotationSidebar from './AnnotationSidebar';
@@ -196,62 +197,26 @@ export default function CanvasPageView({ onRefClick }) {
     });
   }, [isEditing, page?.content]);
 
-  // 읽기 모드에서 레퍼런스 클릭 핸들러 (task, doc, issue)
+  // 다시 그리면 저장 HTML 안의 칩이 교체되므로, 본문에서 클릭을 받는다.
+  const handleContentClick = (event) => {
+    const chip = event.target.closest('[data-task-ref],[data-doc-ref],[data-issue-ref]');
+    const ref = refFromChipEl(chip);
+    if (!ref) return;
+    const url = getRefUrl(ref.type, ref.data);
+    if (!url) return;
+    if (onRefClick) onRefClick(ref);
+    else router.push(url);
+  };
+
   useEffect(() => {
     if (isEditing || !contentRef.current || page?.type === 'typst') return;
     const handlers = [];
 
-    contentRef.current.querySelectorAll('[data-task-ref]').forEach((el) => {
-      el.classList.add('task-ref');
-      el.style.cursor = 'pointer';
-      const handler = () => {
-        const branchId = el.getAttribute('data-branch-id');
-        const taskId = el.getAttribute('data-task-id');
-        if (!branchId || !taskId) return;
-        if (onRefClick) {
-          onRefClick({ type: 'task', data: { branchId, taskId } });
-        } else {
-          router.push(`/branch/${branchId}/task/${taskId}`);
-        }
-      };
-      el.addEventListener('click', handler);
-      handlers.push({ el, handler });
-    });
-
-    contentRef.current.querySelectorAll('[data-doc-ref]').forEach((el) => {
-      el.classList.add('doc-ref');
-      el.style.cursor = 'pointer';
-      const handler = () => {
-        const canvasId = el.getAttribute('data-canvas-id');
-        const pageId = el.getAttribute('data-page-id');
-        if (!canvasId || !pageId) return;
-        if (onRefClick) {
-          onRefClick({ type: 'doc', data: { canvasId, pageId } });
-        } else {
-          router.push(`/canvas/${canvasId}/${pageId}`);
-        }
-      };
-      el.addEventListener('click', handler);
-      handlers.push({ el, handler });
-    });
-
-    contentRef.current.querySelectorAll('[data-issue-ref]').forEach((el) => {
-      el.classList.add('issue-ref');
-      el.style.cursor = 'pointer';
-      const handler = () => {
-        const branchId = el.getAttribute('data-branch-id');
-        const taskId = el.getAttribute('data-task-id');
-        const issueId = el.getAttribute('data-issue-id');
-        if (!branchId || !taskId || !issueId) return;
-        if (onRefClick) {
-          onRefClick({ type: 'issue', data: { branchId, taskId, issueId } });
-        } else {
-          router.push(`/branch/${branchId}/task/${taskId}/issue/${issueId}`);
-        }
-      };
-      el.addEventListener('click', handler);
-      handlers.push({ el, handler });
-    });
+    for (const type of ['task', 'doc', 'issue']) {
+      contentRef.current.querySelectorAll(`[data-${type}-ref]`).forEach((el) => {
+        el.classList.add(`${type}-ref`);
+      });
+    }
 
     // Bookmark 카드 클릭 → 새 탭에서 열기
     contentRef.current.querySelectorAll('[data-bookmark]').forEach((el) => {
@@ -265,7 +230,7 @@ export default function CanvasPageView({ onRefClick }) {
     });
 
     return () => handlers.forEach(({ el, handler }) => el.removeEventListener('click', handler));
-  }, [isEditing, page?.content, router, onRefClick]);
+  }, [isEditing, page?.content]);
 
   // 읽기 모드에서 ref 칩 폴백 뱃지 주입 (data-* 스냅샷으로 fetch 전 즉시 표시)
   useEffect(() => {
@@ -795,6 +760,7 @@ export default function CanvasPageView({ onRefClick }) {
             <div
               ref={contentRef}
               className="CanvasPageView__Content ProseMirror"
+              onClick={handleContentClick}
               dangerouslySetInnerHTML={{ __html: sanitizeHtml(page.content) || '<p></p>' }}
             />
             {!page.content?.trim() && (
