@@ -602,7 +602,7 @@ describe('analyzer — JSX sink 전수를 관문 종류로 가른다', () => {
     ]);
     const swapped = src
       .replace('__html: sanitizeSvg(typstSvg)', '__html: sanitizeHtml(typstSvg)')
-      .replace('__html: sanitizeHtml(page.content)', '__html: sanitizeSvg(page.content)');
+      .replace('__html: sanitizeHtml(content)', '__html: sanitizeSvg(content)');
     expect(swapped, '맞교환이 실제로 적용돼야 한다').not.toBe(src);
     const after = shape(swapped, p);
     // 합계는 그대로다 — identity가 없으면 여기서 통과해 버린다.

@@ -225,16 +225,18 @@ export default function AnnotationLayer({
 
   // 앵커 위치 계산 + DOM 래핑
   useEffect(() => {
-    if (isEditing || !contentRef.current || !annotations.length) {
+    if (isEditing || !contentRef.current) {
       setMarkerPositions([]);
       return;
     }
 
-    // 기존 래핑 제거
+    // 마지막 주석이 삭제돼 목록이 비었을 때도 이전 강조를 벗긴다.
     contentRef.current.querySelectorAll('.annotation-anchor').forEach((el) => {
       const parent = el.parentNode;
       while (el.firstChild) parent.insertBefore(el.firstChild, el);
       parent.removeChild(el);
+      // surroundContents가 나눈 텍스트를 다시 이어야 같은 오프셋이 앞 노드의 끝을 가리키지 않는다.
+      parent.normalize();
     });
 
     // 래핑 + 위치 계산

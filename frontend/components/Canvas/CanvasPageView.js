@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { memo, useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
 import dynamic from 'next/dynamic';
 import { Pencil, X, Wifi, WifiOff, Loader, RefreshCw, Maximize2, Minimize2, Trash2, Download, AlertTriangle, Star, MessageSquare, MoreHorizontal, Copy, Link, FolderInput, Clock } from 'lucide-react';
@@ -179,26 +179,8 @@ export default function CanvasPageView({ onRefClick }) {
   // 읽기 모드에서 수식 렌더링 (KaTeX 우선, 미지원 문법은 MathJax 폴백)
   useMathHydration(contentRef, [page?.content], !isEditing && page?.type !== 'typst');
 
-  // 읽기 모드에서 코드 블록 구문 강조
-  useEffect(() => {
-    if (isEditing || !contentRef.current || page?.type === 'typst') return;
-    const codeBlocks = contentRef.current.querySelectorAll('pre code');
-    codeBlocks.forEach((el) => {
-      if (el.dataset.highlighted) return;
-      const lang = (el.className.match(/language-(\w+)/) || [])[1];
-      const code = el.textContent || '';
-      try {
-        const tree = lang && lowlight.registered(lang)
-          ? lowlight.highlight(lang, code)
-          : lowlight.highlightAuto(code);
-        el.innerHTML = toHtml(tree);
-        el.dataset.highlighted = 'true';
-      } catch {}
-    });
-  }, [isEditing, page?.content]);
-
-  // 다시 그리면 저장 HTML 안의 칩이 교체되므로, 본문에서 클릭을 받는다.
   const handleContentClick = (event) => {
+    if (!contentRef.current?.contains(event.target)) return;
     const chip = event.target.closest('[data-task-ref],[data-doc-ref],[data-issue-ref]');
     const ref = refFromChipEl(chip);
     if (!ref) return;
@@ -709,7 +691,10 @@ export default function CanvasPageView({ onRefClick }) {
       </div>
 
       {/* 내용 */}
-      <div className={`CanvasPageView__Body${page.type === 'typst' ? ' CanvasPageView__Body--typst' : ''}`}>
+      <div
+        className={`CanvasPageView__Body${page.type === 'typst' ? ' CanvasPageView__Body--typst' : ''}`}
+        onClick={handleContentClick}
+      >
         {isEditing ? (
           ydoc && provider && editBase ? (
             page.type === 'typst' ? (
@@ -754,15 +739,8 @@ export default function CanvasPageView({ onRefClick }) {
           </div>
         ) : (
           <>
-            {/* ⚠️ __html에는 sanitizeHtml 결과 또는 **리터럴**만 들어간다(storedHtmlInvariance.test.js).
-                번역 문구는 신뢰할 수 있어도 문자열을 raw HTML로 흘리는 패턴 자체를 금지하므로,
-                빈 콘텐츠 안내는 별도 JSX 요소로 그린다. */}
-            <div
-              ref={contentRef}
-              className="CanvasPageView__Content ProseMirror"
-              onClick={handleContentClick}
-              dangerouslySetInnerHTML={{ __html: sanitizeHtml(page.content) || '<p></p>' }}
-            />
+            <ReadOnlyContent contentRef={contentRef} content={page.content} />
+            {/* 번역 문구는 정화된 본문 HTML과 분리해 JSX로만 표시한다. */}
             {!page.content?.trim() && (
               <p className="CanvasPageView__EmptyHint">{t('canvas.emptyContent')}</p>
             )}
@@ -866,3 +844,31 @@ export default function CanvasPageView({ onRefClick }) {
     </div>
   );
 }
+
+// 같은 HTML도 다시 주입하면 수식·코드 강조·주석과 북마크 리스너가 사라진다.
+// 패널 상태나 클릭 콜백 변경이 본문을 교체하지 않도록 읽기 전용 DOM만 분리한다.
+const ReadOnlyContent = memo(function ReadOnlyContent({ content, contentRef }) {
+  // 코드 블록의 HTML 교체를 먼저 끝내야 뒤의 AnnotationLayer가 코드에 단 주석을 유지한다.
+  useEffect(() => {
+    contentRef.current?.querySelectorAll('pre code').forEach((el) => {
+      if (el.dataset.highlighted) return;
+      const lang = (el.className.match(/language-(\w+)/) || [])[1];
+      const code = el.textContent || '';
+      try {
+        const tree = lang && lowlight.registered(lang)
+          ? lowlight.highlight(lang, code)
+          : lowlight.highlightAuto(code);
+        el.innerHTML = toHtml(tree);
+        el.dataset.highlighted = 'true';
+      } catch {}
+    });
+  }, [content, contentRef]);
+
+  return (
+    <div
+      ref={contentRef}
+      className="CanvasPageView__Content ProseMirror"
+      dangerouslySetInnerHTML={{ __html: sanitizeHtml(content) || '<p></p>' }}
+    />
+  );
+});

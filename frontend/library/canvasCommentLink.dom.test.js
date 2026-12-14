@@ -47,6 +47,7 @@ const RESOLVED = { annotation_id: 42, status: 'resolved', created_by: 2, quoted_
 let root;
 let router;
 let threads;
+let pageContent;
 
 async function mount(query) {
   router = { query, push: vi.fn(), replace: vi.fn() };
@@ -54,7 +55,7 @@ async function mount(query) {
   await act(async () => { root.render(<CanvasPageView />); });
 }
 
-// 그 문서를 보고 있는 채로 URL 쿼리만 바뀐 상황 — Next는 같은 페이지 컴포넌트를 새 query로 다시 그린다
+// Next는 같은 동적 경로에서 문서 ID나 쿼리가 바뀌어도 페이지 컴포넌트를 유지한다.
 async function navigate(query) {
   router = { ...router, query };
   globalThis.__ROUTER = router;
@@ -78,9 +79,12 @@ async function editMyReply(html) {
 beforeEach(() => {
   vi.clearAllMocks();
   threads = [OPEN_MINE, RESOLVED];
+  pageContent = '<p>body</p>';
   globalThis.__GET = (u) => ({
-    '/canvases/3/pages/9': { status: true, page: { page_id: 9, type: 'document', title: 'P', content: '<p>body</p>' } },
+    '/canvases/3/pages/9': { status: true, page: { page_id: 9, type: 'document', title: 'P', content: pageContent } },
     '/canvases/3/pages/9/annotations': { status: true, annotations: threads },
+    '/canvases/3/pages/10': { status: true, page: { page_id: 10, type: 'document', title: 'Q', content: pageContent } },
+    '/canvases/3/pages/10/annotations': { status: true, annotations: [] },
   }[u] || { status: false });
   Element.prototype.scrollIntoView = () => {};
   sessionStorage.setItem('profile', JSON.stringify({ user_id: ME, username: 'me' }));
@@ -90,29 +94,97 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.restoreAllMocks();
   document.body.innerHTML = '';
 });
 
-it('주석을 보며 본문이 다시 그려져도 문서와 이슈 배지 클릭은 각각 원본을 연다', async () => {
-  const content = '<p>review <span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span> '
+it('본문이 같아도 문서·이슈 배지·태스크 클릭은 최신 패널 핸들러에 전달한다', async () => {
+  pageContent = '<p>review <span data-doc-ref="true" data-canvas-id="5" data-page-id="77">설계</span> '
+    + '<span data-task-ref="true" data-branch-id="5" data-task-id="11">로그인</span> '
     + '<span data-issue-ref="true" data-branch-id="5" data-task-id="11" data-issue-id="31" data-status="closed">'
     + '로그인 오류<span class="ref-chip__badge" data-ref-badge="true">Closed</span></span></p>';
-  const get = globalThis.__GET;
-  globalThis.__GET = (url) => url === '/canvases/3/pages/9'
-    ? { status: true, page: { page_id: 9, type: 'document', title: 'P', content } }
-    : get(url);
-  globalThis.__ROUTER = { query: { canvasId: '3', pageId: '9', comment: '41' }, push: vi.fn(), replace: vi.fn() };
+  await mount({ canvasId: '3', pageId: '9', comment: '41' });
+  await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn'));
+  const docChip = document.querySelector('.CanvasPageView__Content [data-doc-ref]');
   const onRefClick = vi.fn();
   await act(async () => root.render(<CanvasPageView onRefClick={onRefClick} />));
-  await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn'));
-  await act(async () => root.render(<CanvasPageView onRefClick={onRefClick} />));
   const body = document.querySelector('.CanvasPageView__Content');
-  await click(body.querySelector('[data-doc-ref]'));
+  expect(body.querySelector('[data-doc-ref]')).toBe(docChip);
+  await click(docChip);
   await click(body.querySelector('[data-issue-ref] .ref-chip__badge'));
+  await click(body.querySelector('[data-task-ref]'));
   expect(onRefClick.mock.calls).toEqual([
     [{ type: 'doc', data: { canvasId: '5', pageId: '77' } }],
     [{ type: 'issue', data: { branchId: '5', taskId: '11', issueId: '31' } }],
+    [{ type: 'task', data: { branchId: '5', taskId: '11' } }],
   ]);
+  expect(router.push).not.toHaveBeenCalled();
+});
+
+it('댓글 패널을 열어도 코드 강조·수식·북마크를 유지하고 실제 본문 변경은 다시 반영한다', async () => {
+  const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+  threads = [{ ...OPEN_MINE, quoted_text: 'const', anchor_node_path: 'pre:0>code:0>span:0', anchor_offset: 0, anchor_length: 5 }];
+  const content = (value) => `<pre><code class="language-javascript">const n = ${value}</code></pre>`
+    + `<p><span data-type="inline-math" data-latex="x^${value}"></span></p>`
+    + `<div data-bookmark="true" data-url="https://example.com/${value}"><b>Bookmark</b></div>`;
+  pageContent = content(2);
+  await mount({ canvasId: '3', pageId: '9' });
+  await navigate({ canvasId: '3', pageId: '9', comment: '41' });
+  expect(sidebar()).not.toBeNull();
+  expect.soft(document.querySelector('code .hljs-keyword')?.textContent).toBe('const');
+  expect.soft(document.querySelector('code .annotation-anchor')?.textContent).toBe('const');
+  expect.soft(document.querySelector('[data-latex="x^2"] .katex')).not.toBeNull();
+  await click(document.querySelector('[data-bookmark] b'));
+  expect.soft(open.mock.calls).toEqual([['https://example.com/2', '_blank', 'noopener,noreferrer']]);
+
+  pageContent = content(3);
+  await act(async () => { window.dispatchEvent(new CustomEvent('canvas:page_updated')); });
+  expect(document.querySelector('code .hljs-number')?.textContent).toBe('3');
+  expect(document.querySelector('code .annotation-anchor')?.textContent).toBe('const');
+  expect(document.querySelector('[data-latex="x^3"] .katex')).not.toBeNull();
+  await click(document.querySelector('[data-bookmark] b'));
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenLastCalledWith('https://example.com/3', '_blank', 'noopener,noreferrer');
+});
+
+it('주석을 다시 읽으면 문단 중간의 같은 글을 강조하고 마지막 주석을 지우면 강조도 사라진다', async () => {
+  pageContent = '<p>앞에 q41 뒤에</p>';
+  threads = [{ ...OPEN_MINE, anchor_node_path: 'p:0', anchor_offset: 3, anchor_length: 3 }];
+  await mount({ canvasId: '3', pageId: '9', comment: '41' });
+  const anchor = () => document.querySelector('.annotation-anchor[data-annotation-id="41"]');
+  await navigate({ canvasId: '3', pageId: '9' });
+  expect(anchor()?.textContent).toBe('q41');
+
+  threads = [{ ...threads[0], replies: [reply(501, ME, '<p>fixed</p>')] }];
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('chat:ws_message', { detail: { type: 'canvas_annotation', page_id: 9 } }));
+  });
+  expect(sidebar().querySelector('.AnnotationSidebar__ReplyContent').textContent).toBe('fixed');
+  expect(anchor()?.textContent).toBe('q41');
+  const scroll = vi.spyOn(anchor(), 'scrollIntoView');
+  await click(sidebar().querySelector('.AnnotationSidebar__Card'));
+  expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+
+  await click(sidebar().querySelector('.AnnotationSidebar__ActionBtn--danger'));
+  await click(document.querySelector('.ConfirmModal__ConfirmBtn'));
+  expect(axios.delete).toHaveBeenCalledWith('/canvases/3/pages/9/annotations/41');
+  expect(anchor()).toBeNull();
+  expect(document.querySelector('.CanvasPageView__Content p').textContent).toBe('앞에 q41 뒤에');
+});
+
+it('편집을 닫으면 수식과 주석이 다시 보이고 같은 본문의 다른 문서에는 이전 주석이 남지 않는다', async () => {
+  pageContent = '<p>q41</p><p><span data-type="inline-math" data-latex="x"></span></p>';
+  threads = [OPEN_MINE];
+  await mount({ canvasId: '3', pageId: '9' });
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true })); });
+  expect(document.querySelector('.CanvasPageView__Content')).toBeNull();
+  await click(document.querySelector('.CanvasPageView__ActionBtn--secondary'));
+  expect(document.querySelector('.annotation-anchor')?.textContent).toBe('q41');
+  expect(document.querySelector('.CanvasPageView__Content .katex')).not.toBeNull();
+  await navigate({ canvasId: '3', pageId: '10' });
+  expect(document.querySelector('.CanvasPageView__Title')?.textContent).toBe('Q');
+  expect(document.querySelector('.annotation-anchor')).toBeNull();
+  expect(document.querySelector('.CanvasPageView__Content .katex')).not.toBeNull();
 });
 
 describe('댓글 알림 링크(?comment=스레드ID)', () => {
