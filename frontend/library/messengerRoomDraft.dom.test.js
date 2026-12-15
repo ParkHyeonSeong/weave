@@ -18,6 +18,7 @@ vi.mock('@/library/_axios', () => ({
 vi.mock('next/router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
 import { axios } from '@/library/_axios';
+import { getUpdateBlockers } from '@/library/updateSafety';
 import '@/library/i18n';
 import Messenger from '@/components/Messenger/Messenger';
 
@@ -92,6 +93,16 @@ const attachedTaskTitles = () =>
   [...container.querySelectorAll('.MessengerChatRoom__AttachedTask .TaskRefCard__Title')].map((el) => el.textContent);
 const sentMessages = () =>
   wsRef.current.send.mock.calls.map(([raw]) => JSON.parse(raw)).filter((m) => m.action === 'send_message');
+let messageId = 0;
+const receive = (roomId, content, fields = {}) => act(async () => {
+  const message = {
+    message_id: ++messageId, room_id: roomId, sender_id: ME, content,
+    created_at: '2026-12-15T12:00:00Z', attachments: [], ...fields,
+  };
+  window.dispatchEvent(new CustomEvent('chat:ws_message', {
+    detail: { type: 'new_message', room_id: roomId, message },
+  }));
+});
 
 async function clickListItem(name) {
   const item = [...container.querySelectorAll('.MessengerChatList__Item')]
@@ -166,7 +177,7 @@ beforeAll(() => {
 beforeEach(() => {
   sessionStorage.clear();
   sessionStorage.setItem('profile', JSON.stringify({ user_id: ME }));
-  wsRef = { current: { readyState: WebSocket.OPEN, send: vi.fn() } };
+  wsRef = { current: Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, send: vi.fn() }) };
   URL.createObjectURL = vi.fn((file) => `blob:${file.name}`);
   URL.revokeObjectURL = vi.fn();
   axios.get.mockImplementation(async (url) => {
@@ -208,6 +219,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await unmountMessenger();
   document.body.innerHTML = '';
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -235,6 +247,7 @@ describe('메신저 방별 초안', () => {
     await typeText('hello B');
     await clickSend();
     expect(sentMessages().at(-1)).toEqual({ action: 'send_message', room_id: 102, content: 'hello B' });
+    await receive(102, 'hello B');
 
     await clickListItem('Room A');
     expect(textarea().value).toBe('@alice draft for A');
@@ -256,6 +269,16 @@ describe('메신저 방별 초안', () => {
         file_size: 1,
       }],
     });
+    const file = {
+      file_url: '/api/uploads/chat/chat_101_0123456789ab.png',
+      file_name: 'shot.png', file_type: 'image/png', file_size: 1,
+    };
+    await receive(101, '@alice draft for A', { task_ref: TASK });
+    await receive(101, '@alice draft for A', { attachments: [file] });
+    await receive(101, '@alice draft for A', { task_ref: TASK, attachments: [{ ...file, file_url: '/other' }] });
+    expect(pendingNames()).toEqual(['shot.png']);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    await receive(101, '@alice draft for A', { task_ref: TASK, attachments: [file] });
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:shot.png');
 
     // 보낸 뒤에는 돌아와도 초안이 없다
@@ -264,6 +287,73 @@ describe('메신저 방별 초안', () => {
     expect(textarea().value).toBe('');
     expect(attachedTaskTitles()).toEqual([]);
     expect(pendingNames()).toEqual([]);
+  });
+
+  it('보낸 방으로 돌아와도 확인 중인 메시지를 중복 전송하지 않고 본인의 일치하는 응답만 인정한다', async () => {
+    await renderMessenger(SPLIT);
+    await openFromNotification(701);
+    await typeText('전송');
+    await clickSend();
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
+    await receive(702, '전송');
+    await receive(701, '전송', { sender_id: ALICE.user_id });
+    await receive(701, '다른 내용');
+    await openFromNotification(702);
+    await typeText('다른 방 초안');
+    await openFromNotification(701);
+    expect(textarea().value).toBe('전송');
+    await clickSend();
+    expect(sentMessages()).toHaveLength(1);
+    await receive(701, '전송');
+    expect(textarea().value).toBe('');
+    expect(getUpdateBlockers()).not.toContainEqual({ reason: 'chat', roomId: 701 });
+    await openFromNotification(702);
+    expect(textarea().value).toBe('다른 방 초안');
+  });
+
+  it('채팅방을 떠나도 응답이 오면 보낸 방의 초안만 지운다', async () => {
+    await renderMessenger(SPLIT);
+    await openFromNotification(703);
+    await typeText('보냅니다');
+    await clickSend();
+    await openFromNotification(704);
+    await typeText('다음 초안');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'chat', roomId: 703 });
+    await receive(703, '보냅니다');
+    expect(textarea().value).toBe('다음 초안');
+    await openFromNotification(703);
+    expect(textarea().value).toBe('');
+  });
+
+  it.each(['close', 'timeout'])('전송 확인 실패(%s) 후 초안과 포커스를 유지하고 재연결해도 재전송하지 않는다', async failure => {
+    const room = failure === 'close' ? 705 : 706;
+    await renderMessenger(SPLIT);
+    await openFromNotification(room);
+    await typeText('마지막 한글');
+    await attachImage('last.png');
+    textarea().focus();
+    const toast = vi.fn();
+    window.addEventListener('toast', toast, { once: true });
+    vi.useFakeTimers();
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(textarea());
+    if (failure === 'close') {
+      wsRef.current.readyState = WebSocket.CLOSED;
+      await act(async () => wsRef.current.dispatchEvent(new Event('close')));
+    } else {
+      await act(async () => vi.advanceTimersByTimeAsync(6000));
+    }
+    expect(toast).toHaveBeenCalledOnce();
+    expect(textarea().value).toBe('마지막 한글');
+    expect(document.activeElement).toBe(textarea());
+    expect(pendingNames()).toEqual(['last.png']);
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'chat', roomId: room });
+    expect(getUpdateBlockers()).not.toContainEqual({ reason: 'saving' });
+    wsRef.current.readyState = WebSocket.OPEN;
+    await act(async () => window.dispatchEvent(new Event('chat:reconnected')));
+    expect(sentMessages()).toHaveLength(1);
   });
 
   it('좁은 보기: 목록으로 나갔다 오면 초안이 돌아오고, 방 안에서 알림으로 다른 방을 열면 따라가지 않는다', async () => {

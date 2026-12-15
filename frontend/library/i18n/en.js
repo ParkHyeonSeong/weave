@@ -2073,6 +2073,7 @@ const en = {
       defaultRoomName: 'Chat',
       newMessages: 'New messages',
       notConnected: 'Could not send the message. Please check your connection.',
+      unconfirmed: 'We couldn’t confirm delivery. Check the chat before sending again.',
     },
     composer: {
       attachFiles: 'Attach files',

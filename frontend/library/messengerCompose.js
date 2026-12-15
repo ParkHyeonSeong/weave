@@ -39,6 +39,35 @@ export function buildSendMessage(roomId, payload, attachments) {
   return ws;
 }
 
+// WebSocket.send()는 송신 대기열에 넣을 뿐이다. 서버가 보낸 사람에게도 돌려 주는 메시지로 확인한다.
+export function sendAndConfirmMessage(socket, userId, sent) {
+  return new Promise(resolve => {
+    function receive({ detail }) {
+      const msg = detail?.message;
+      if (detail?.type !== 'new_message' || detail.room_id !== sent.room_id
+        || msg?.sender_id !== userId || msg.content !== sent.content
+        || msg.task_ref?.task_id !== sent.task_id || msg.doc_ref?.page_id !== sent.canvas_page_id
+        || msg.issue_ref?.issue_id !== sent.issue_id) return;
+      const files = msg.attachments ?? [];
+      const expected = sent.attachments ?? [];
+      if (files.length === expected.length && expected.every((file, i) =>
+        files[i]?.file_url === file.url && files[i].file_name === file.file_name
+      )) finish(true);
+    }
+    function finish(confirmed) {
+      clearTimeout(timer);
+      window.removeEventListener('chat:ws_message', receive);
+      socket.removeEventListener('close', fail);
+      resolve(confirmed);
+    }
+    const fail = () => finish(false);
+    const timer = setTimeout(fail, 5000);
+    window.addEventListener('chat:ws_message', receive);
+    socket.addEventListener('close', fail);
+    try { socket.send(JSON.stringify(sent)); } catch { fail(); }
+  });
+}
+
 // 방별 작성 중 초안 { input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles }.
 // 세션 메모리에만 둔다(새로고침하면 사라진다). 방을 바꾸거나 목록으로 나갔다 와도 그 방에서 쓰던 것만
 // 그 방에 돌아온다 — 첨부 파일명은 올린 방에 묶여 있어 다른 방으로 보내면 안 된다.

@@ -10,7 +10,7 @@ import IssueRefCard from './IssueRefCard';
 import MessengerComposer from './MessengerComposer';
 import { useLightbox } from '@/components/common/LightboxProvider';
 import { showToast } from '@/components/Layout/Toast';
-import { buildSendMessage, formatFileSize } from '@/library/messengerCompose';
+import { buildSendMessage, formatFileSize, sendAndConfirmMessage } from '@/library/messengerCompose';
 import { isChatViewing, mergeMissedMessages } from '@/library/chatRoomSync';
 import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 
@@ -208,8 +208,10 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
     const attachments = payload.attachments.map((a) => ({
       url: a.url, file_name: a.file_name, file_type: a.file_type, file_size: a.file_size,
     }));
-    wsRef.current.send(JSON.stringify(buildSendMessage(roomId, payload, attachments)));
-    return true;
+    const message = buildSendMessage(roomId, payload, attachments);
+    const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message);
+    if (!confirmed) showToast(t('messenger.chatRoom.unconfirmed'), 'warning');
+    return confirmed;
   };
 
   // 채팅방 이름 변경

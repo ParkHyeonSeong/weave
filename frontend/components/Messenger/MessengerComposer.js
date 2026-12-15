@@ -67,7 +67,8 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   const [mentionedUserIds, setMentionedUserIds] = useState(draft?.mentionedUserIds ?? []);
   const [pendingFiles, setPendingFiles] = useState(draft?.pendingFiles ?? []);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [pendingSend, setPendingSend] = useState(draft?.pendingSend ?? null);
+  const sending = !!pendingSend;
   const [uploadFailed, setUploadFailed] = useState(false);
   useUpdateBlocker('failed', uploadFailed);
   useUpdateBlocker('draft', !draftKey && !!(input || attachedTask || attachedDoc || attachedIssue || pendingFiles.length));
@@ -78,8 +79,9 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   // 쓰는 동안 그 방 초안을 계속 남긴다. 떠날 때만 남기면 팝아웃 전환처럼 같은 방이 한 번에 다시
   // 그려질 때 새 작성부가 옛 작성부보다 먼저 초안을 읽는다. 보내서 비면 초안이 지워진다.
   useLayoutEffect(() => {
+    if (sending) return;
     saveRoomDraft(draftKey, { input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles });
-  }, [draftKey, input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles]);
+  }, [draftKey, input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles, sending]);
   // 떠날 때 초안에 남지 않은 미리보기(업로드 중이던 파일 등)만 해제한다 — 남은 것은 돌아왔을 때 다시 보인다.
   const pendingFilesRef = useRef([]);
   useEffect(() => { pendingFilesRef.current = pendingFiles; }, [pendingFiles]);
@@ -106,6 +108,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
 
   // -- 파일 업로드 --
   const uploadFile = async (file) => {
+    if (sending) return;
     const ext = getFileExtension(file.name);
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
       showToast(uploadErrorMessage(t, 'INVALID_FILE_TYPE'), 'error');
@@ -232,7 +235,8 @@ const MessengerComposer = forwardRef(function MessengerComposer(
 
   // -- 메시지 전송 --
   const submit = async () => {
-    if (codeMode || sending) return;
+    const current = loadRoomDraft(draftKey);
+    if (codeMode || sending || current?.pendingSend) return;
     const isUploading = pendingFiles.some((f) => f.status === 'uploading');
     if (isUploading) return;
 
@@ -249,14 +253,25 @@ const MessengerComposer = forwardRef(function MessengerComposer(
       mentionedUserIds,
     };
 
-    setSending(true);
     const finish = beginUpdateBlock('saving');
-    let ok = false;
-    try { ok = await onSubmit(payload); } catch { ok = false; }
-    finish();
-    setSending(false);
-
+    const result = Promise.resolve().then(() => onSubmit(payload)).catch(() => false);
+    // 응답 전에 방을 떠나거나 돌아와도 같은 전송 결과를 기다리고 중복으로 보내지 않는다.
+    if (current) saveRoomDraft(draftKey, { ...current, pendingSend: result });
+    setPendingSend(result);
+    const ok = await result;
     if (ok) {
+      saveRoomDraft(draftKey, { pendingFiles: [] });
+      pendingFiles.forEach((f) => { if (f.preview) URL.revokeObjectURL(f.preview); });
+    } else if (current) {
+      saveRoomDraft(draftKey, current);
+    }
+    finish();
+  };
+
+  useEffect(() => {
+    pendingSend?.then(ok => {
+      setPendingSend(null);
+      if (!ok) return;
       setUploadFailed(false);
       setInput('');
       setAttachedTask(null);
@@ -266,15 +281,14 @@ const MessengerComposer = forwardRef(function MessengerComposer(
       setShowSlashMenu(false);
       setSlashMenuIdx(0);
       setMentionedUserIds([]);
-      pendingFiles.forEach((f) => { if (f.preview) URL.revokeObjectURL(f.preview); });
       setPendingFiles([]);
-    }
-  };
+    });
+  }, [pendingSend]);
 
   const filteredSlashCommands = filterSlashCommands(input);
 
   const handleKeyDown = (e) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || sending) return;
     if (showSlashMenu && filteredSlashCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -454,7 +468,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
           <span>{t('messenger.dropFiles')}</span>
         </div>
       )}
-      {showSlashMenu && filteredSlashCommands.length > 0 && (
+      {!sending && showSlashMenu && filteredSlashCommands.length > 0 && (
         <SlashCommandMenu
           className="SlashCommandMenu--messenger"
           commands={filteredSlashCommands}
@@ -463,7 +477,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
           onHover={setSlashMenuIdx}
         />
       )}
-      {mentionCommand && (
+      {!sending && mentionCommand && (
         <MentionSearchPopup
           keyword={mentionCommand.keyword}
           roomId={roomId}
@@ -495,17 +509,17 @@ const MessengerComposer = forwardRef(function MessengerComposer(
         />
       )}
       {attachedTask && (
-        <div className="MessengerChatRoom__AttachedTask">
+        <div className="MessengerChatRoom__AttachedTask" inert={sending}>
           <TaskRefCard taskRef={attachedTask} removable onRemove={() => setAttachedTask(null)} />
         </div>
       )}
       {attachedDoc && (
-        <div className="MessengerChatRoom__AttachedTask">
+        <div className="MessengerChatRoom__AttachedTask" inert={sending}>
           <DocRefCard docRef={attachedDoc} removable onRemove={() => setAttachedDoc(null)} />
         </div>
       )}
       {attachedIssue && (
-        <div className="MessengerChatRoom__AttachedTask">
+        <div className="MessengerChatRoom__AttachedTask" inert={sending}>
           <IssueRefCard issueRef={attachedIssue} removable onRemove={() => setAttachedIssue(null)} />
         </div>
       )}
@@ -532,6 +546,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
                 </div>
               )}
               <button className="MessengerChatRoom__PendingRemove"
+                      disabled={sending}
                       onClick={() => removePendingFile(pf.id)}>
                 <X size={12} />
               </button>
@@ -568,6 +583,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
+          readOnly={sending}
           disabled={disabled}
           placeholder={codeMode ? t('messenger.composer.codePlaceholder') : t('messenger.composer.messagePlaceholder')}
           className={`MessengerChatRoom__InputField ${codeMode ? 'MessengerChatRoom__InputField--code' : ''}`}

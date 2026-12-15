@@ -2072,6 +2072,7 @@ const ko = {
       defaultRoomName: '채팅',
       newMessages: '새 메시지',
       notConnected: '메시지를 보낼 수 없습니다. 연결을 확인해주세요.',
+      unconfirmed: '전송 여부를 확인하지 못했어요. 다시 보내기 전에 채팅방에서 메시지를 확인해 주세요.',
     },
     composer: {
       attachFiles: '파일 첨부',

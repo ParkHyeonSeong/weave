@@ -26,8 +26,11 @@ vi.mock('@/library/_axios', () => ({
 vi.mock('next/router', () => ({ useRouter: () => router }));
 vi.mock('@/components/Track/SourcePicker/SourcePickerSidebar', () => ({ default: () => null }));
 vi.mock('@/components/Track/Flow/TrackFlowCanvas', () => ({
-  default: ({ onItemPositionChange }) => (
-    <button id="move" onClick={() => onItemPositionChange(4, { x: 30, y: 50 })} />
+  default: ({ onItemPositionChange, onSourceDrop }) => (
+    <>
+      <button id="move" onClick={() => onItemPositionChange(4, { x: 30, y: 50 })} />
+      <button id="drop" onClick={() => onSourceDrop({ task_id: 5 }, { x: 20, y: 40 })} />
+    </>
   ),
 }));
 vi.mock('@/components/common/RawMarkdownEditor', () => ({
@@ -129,6 +132,32 @@ it('새 대화는 첨부만 있어도 보류하고 연결이 끊긴 첫 전송�
   expect(reasons()).toContain('draft');
   await render(null);
   expect(reasons()).toEqual([]);
+});
+
+it.each(['close', 'confirmed'])('새 대화는 첫 메시지 확인 후에만 방을 연다 (%s)', async result => {
+  const socket = Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, send: vi.fn() });
+  const onOpenRoom = vi.fn();
+  await render(<MessengerNewChat wsRef={{ current: socket }} onOpenRoom={onOpenRoom} />);
+  await click('.MessengerNewChat__UserItem');
+  await input(find('.MessengerChatRoom__InputField'), '첫 메시지');
+  axios.post.mockResolvedValue({ data: { status: true, room_id: 10 } });
+  await click('.MessengerChatRoom__SendBtn');
+  expect(onOpenRoom).not.toHaveBeenCalled();
+  expect(reasons()).toContain('saving');
+  if (result === 'close') {
+    await act(async () => socket.dispatchEvent(new Event('close')));
+    expect(onOpenRoom).not.toHaveBeenCalled();
+    expect(find('.MessengerChatRoom__InputField').value).toBe('첫 메시지');
+    expect(reasons()).toContain('draft');
+  } else {
+    const message = { message_id: 12, room_id: 10, sender_id: 7, content: '첫 메시지', attachments: [] };
+    await act(async () => window.dispatchEvent(new CustomEvent('chat:ws_message', {
+      detail: { type: 'new_message', room_id: 10, message },
+    })));
+    expect(onOpenRoom).toHaveBeenCalledWith(10);
+  }
+  expect(socket.send).toHaveBeenCalledOnce();
+  expect(reasons()).not.toContain('saving');
 });
 
 it('업로드 실패가 빈 초안으로 처리되지 않고 직접 재시도해 보내면 해제된다', async () => {
@@ -294,6 +323,26 @@ it('스크럼 위 태스크 패널의 원문 댓글과 닫힌 패널의 PATCH가
   await click('.TaskDetailPanel__CloseBtn');
   expect(reasons()).toContain('saving');
   await act(async () => patch.resolve(ok));
+  expect(reasons()).toEqual([]);
+});
+
+it('트랙에 연달아 놓은 카드가 대기열에 들어간 순간부터 마지막 재조회까지 전환을 보류한다', async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await render(<TrackDetail />);
+  act(() => find('#drop').click());
+  expect(reasons()).toContain('saving');
+  await click('#drop');
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  await act(async () => first.resolve(ok));
+  expect(axios.post).toHaveBeenCalledTimes(2);
+  expect(reasons()).toContain('saving');
+  axios.get.mockReturnValueOnce(refresh.promise);
+  await act(async () => second.resolve(ok));
+  expect(reasons()).toContain('saving');
+  await act(async () => refresh.resolve({ data: { status: true, items: [] } }));
   expect(reasons()).toEqual([]);
 });
 

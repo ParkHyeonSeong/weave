@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { axios } from '@/library/_axios';
-import { useUpdateBlocker } from '@/library/updateSafety';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import useSaveBlocker from '@/hooks/useSaveBlocker';
 import TrackHeader from './TrackHeader';
 import SourcePickerSidebar from './SourcePicker/SourcePickerSidebar';
@@ -269,6 +269,7 @@ export default function TrackDetail() {
   const dropQueueRef = useRef(Promise.resolve());
 
   const handleSourceDrop = useCallback((sourceItem, dropPosition) => {
+    const finish = beginUpdateBlock('saving');
     const next = dropQueueRef.current.then(async () => {
       try {
         const res = await axios.post(`/tracks/${trackId}/items`, {
@@ -298,7 +299,7 @@ export default function TrackDetail() {
         setSelectedItemId(res.data.item_id);
         setSourceReloadKey((k) => k + 1);
       } catch {}
-    });
+    }).finally(finish);
     dropQueueRef.current = next;
   }, [trackId, t]);
 

@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, X } from 'lucide-react';
 import { axios } from '@/library/_axios';
 import Avatar from '@/components/common/Avatar';
 import MessengerComposer from './MessengerComposer';
 import { showToast } from '@/components/Layout/Toast';
-import { buildSendMessage } from '@/library/messengerCompose';
+import { buildSendMessage, sendAndConfirmMessage } from '@/library/messengerCompose';
 import { useUpdateBlocker } from '@/library/updateSafety';
 
 export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
@@ -13,6 +13,8 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   const [users, setUsers] = useState([]);
   const [selected, setSelected] = useState([]);
   const [search, setSearch] = useState('');
+  const [sending, setSending] = useState(false);
+  const formRef = useRef(null);
   useUpdateBlocker('draft', selected.length > 0 || !!search);
 
   let myUserId = 0;
@@ -60,6 +62,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
       showToast(t('messenger.chatRoom.notConnected'), 'error');
       return false;
     }
+    setSending(true);
     try {
       const memberIds = selected.map((u) => u.user_id);
       const isDm = memberIds.length === 1;
@@ -87,17 +90,21 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
         showToast(t('messenger.chatRoom.notConnected'), 'error');
         return false;
       }
-      wsRef.current.send(JSON.stringify(buildSendMessage(roomId, payload, uploaded)));
-      onOpenRoom(roomId);
-      return true;
+      const message = buildSendMessage(roomId, payload, uploaded);
+      const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message);
+      if (!confirmed) showToast(t('messenger.chatRoom.unconfirmed'), 'warning');
+      else if (formRef.current) onOpenRoom(roomId);
+      return confirmed;
     } catch {
       showToast(t('messenger.newChat.sendFailed'), 'error');
       return false;
+    } finally {
+      setSending(false);
     }
   };
 
   return (
-    <div className="MessengerNewChat">
+    <div className="MessengerNewChat" ref={formRef}>
       <div className="MessengerNewChat__Header">
         <button className="MessengerNewChat__BackBtn" onClick={onBack}>
           <ArrowLeft size={16} />
@@ -113,6 +120,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
               {user.username}
               <button
                 className="MessengerNewChat__ChipRemove"
+                disabled={sending}
                 onClick={() => removeUser(user.user_id)}
               >
                 <X size={12} />
@@ -121,6 +129,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
           ))}
           <input
             type="text"
+            disabled={sending}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={selected.length === 0 ? t('messenger.userList.searchPlaceholder') : ''}
@@ -134,6 +143,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
           <button
             key={user.user_id}
             className="MessengerNewChat__UserItem"
+            disabled={sending}
             onClick={() => toggleUser(user)}
           >
             <Avatar user={user} size={28} className="MessengerNewChat__Avatar" />

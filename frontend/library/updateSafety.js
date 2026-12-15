@@ -6,7 +6,7 @@ export function notifyUpdateSafety() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('weave:update-safety'));
 }
 
-// Keep only references to the owners. A draft never leaves its editor.
+// 초안 원문은 소유 화면에서 관리한다. 전환 판단에는 보류 사유와 필요한 방 번호만 쓴다.
 export function registerUpdateBlocker(read) {
   readers.add(read);
   notifyUpdateSafety();
