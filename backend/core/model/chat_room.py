@@ -1,16 +1,30 @@
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def create(room_type: str, room_name: str | None, created_by: int,
-                 db: AsyncSession) -> int:
-    """채팅방 생성"""
+                 db: AsyncSession, client_room_id: UUID | None = None) -> int | None:
+    """새 방의 ID를 반환한다. 같은 생성 요청이 먼저 커밋됐으면 None."""
     result = await db.execute(text("""
-        INSERT INTO chat_room (room_type, room_name, created_by)
-        VALUES (:room_type, :room_name, :created_by)
+        INSERT INTO chat_room (room_type, room_name, created_by, client_room_id)
+        VALUES (:room_type, :room_name, :created_by, :client_room_id)
+        ON CONFLICT (created_by, client_room_id) WHERE client_room_id IS NOT NULL DO NOTHING
         RETURNING room_id
-    """), {'room_type': room_type, 'room_name': room_name, 'created_by': created_by})
-    return result.scalar_one()
+    """), {'room_type': room_type, 'room_name': room_name, 'created_by': created_by,
+           'client_room_id': client_room_id})
+    return result.scalar_one_or_none()
+
+
+async def find_by_client_id(created_by: int, client_room_id: UUID, db: AsyncSession):
+    result = await db.execute(text("""
+        SELECT room_id, room_type,
+               ARRAY(SELECT m.user_id FROM chat_room_member m WHERE m.room_id = r.room_id) AS member_ids
+        FROM chat_room r
+        WHERE created_by = :created_by AND client_room_id = :client_room_id
+    """), {'created_by': created_by, 'client_room_id': client_room_id})
+    return result.mappings().one_or_none()
 
 
 async def find_by_id(room_id: int, db: AsyncSession):

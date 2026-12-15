@@ -11,9 +11,10 @@ import db_engine as db
 router = APIRouter()
 
 
+# 작성창이 응답의 방 번호를 다음 재시도에도 사용하므로 커밋 전에 응답을 보내면 안 된다.
 @router.post("", summary="채팅방 생성", dependencies=[Depends(require_login)])
 async def create_room(request: Request, body: chat_schema.ChatRoomCreate,
-                      session: AsyncSession = Depends(db.session)):
+                      session: AsyncSession = Depends(db.session, scope='function')):
     return await chat_controller.create_room(body, request, session)
 
 

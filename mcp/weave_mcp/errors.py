@@ -79,6 +79,7 @@ _OVERRIDES = {
     "ALREADY_MEMBER": "conflict", "COMMENT_DELETED": "conflict",
     "DUPLICATE_DEPENDENCY": "conflict", "DUPLICATE_LINK": "conflict",
     "PARENT_DELETED": "conflict", "IN_USE": "conflict",
+    "ROOM_REQUEST_CONFLICT": "conflict",
     "PAGE_BEING_EDITED": "conflict",
     # --- business: NOT_INITIALIZED starts with NOT_ so forbidden rule fires ---
     "NOT_INITIALIZED": "business",

@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,16 +8,37 @@ from core.model import chat_attachment as attachment_model
 
 async def create(room_id: int, sender_id: int, content: str, db: AsyncSession,
                  task_id: int = None, canvas_page_id: int = None,
-                 issue_id: int = None) -> dict:
-    """메시지 생성 및 생성된 메시지 반환"""
+                 issue_id: int = None, client_message_id: UUID | None = None,
+                 request_hash: bytes | None = None) -> dict | None:
+    """같은 전송은 저장된 메시지와 created=False, 번호만 같고 내용이 다르면 None."""
+    if (client_message_id is None) != (request_hash is None):
+        raise ValueError('client_message_id and request_hash must be provided together')
+    params = {'room_id': room_id, 'sender_id': sender_id, 'content': content,
+              'task_id': task_id, 'canvas_page_id': canvas_page_id, 'issue_id': issue_id,
+              'client_message_id': client_message_id, 'request_hash': request_hash}
     result = await db.execute(text("""
-        INSERT INTO chat_message (room_id, sender_id, content, task_id, canvas_page_id, issue_id)
-        VALUES (:room_id, :sender_id, :content, :task_id, :canvas_page_id, :issue_id)
-        RETURNING message_id, room_id, sender_id, content, task_id, canvas_page_id, issue_id, created_at
-    """), {'room_id': room_id, 'sender_id': sender_id, 'content': content,
-           'task_id': task_id, 'canvas_page_id': canvas_page_id, 'issue_id': issue_id})
-    row = result.fetchone()
-    return dict(row._mapping)
+        INSERT INTO chat_message (room_id, sender_id, content, task_id, canvas_page_id, issue_id,
+                                  client_message_id, request_hash)
+        VALUES (:room_id, :sender_id, :content, :task_id, :canvas_page_id, :issue_id,
+                :client_message_id, :request_hash)
+        ON CONFLICT (sender_id, client_message_id) WHERE client_message_id IS NOT NULL DO NOTHING
+        RETURNING message_id, room_id, sender_id, content, task_id, canvas_page_id, issue_id,
+                  client_message_id, created_at
+    """), params)
+    row = result.mappings().one_or_none()
+    if row is not None:
+        return dict(row, created=True)
+
+    # INSERT가 다른 트랜잭션을 기다렸다면 새 쿼리에서 그 커밋을 볼 수 있다.
+    result = await db.execute(text("""
+        SELECT message_id, room_id, sender_id, content, task_id, canvas_page_id, issue_id,
+               client_message_id, created_at
+        FROM chat_message
+        WHERE sender_id = :sender_id AND client_message_id = :client_message_id
+          AND request_hash = :request_hash
+    """), params)
+    row = result.mappings().one_or_none()
+    return dict(row, created=False) if row else None
 
 
 async def find_by_room(room_id: int, limit: int, offset: int, db: AsyncSession):

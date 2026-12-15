@@ -11,14 +11,25 @@ from core.model import task_issue as issue_model
 from library.user_directory import strip_email
 
 
+def _retry_room(body, user_id, room):
+    if (room is None or room['room_type'] != body.room_type
+            or set(room['member_ids']) != {user_id, *body.member_ids}):
+        return {'status': False, 'message': 'ROOM_REQUEST_CONFLICT'}
+    return {'status': True, 'room_id': room['room_id'], 'is_existing': True}
+
+
 async def create_room(body, request: Request, db: AsyncSession):
     """채팅방 생성"""
     user_id = request.state.payload.get('user_id')
 
-    # DM: 기존 방이 있으면 그것을 반환
     if body.room_type == 'dm':
         if len(body.member_ids) != 1:
             return {'status': False, 'message': 'DM_REQUIRES_ONE_MEMBER'}
+        # 기존 DM을 찾기 전에 같은 생성 번호가 다른 방에 쓰였는지 확인한다.
+        if body.client_room_id:
+            previous = await room_model.find_by_client_id(user_id, body.client_room_id, db)
+            if previous:
+                return _retry_room(body, user_id, previous)
         target_id = body.member_ids[0]
         existing = await room_model.find_dm_room(user_id, target_id, db)
         if existing:
@@ -30,7 +41,11 @@ async def create_room(body, request: Request, db: AsyncSession):
         room_name=body.room_name,
         created_by=user_id,
         db=db,
+        client_room_id=body.client_room_id,
     )
+    if room_id is None:
+        previous = await room_model.find_by_client_id(user_id, body.client_room_id, db)
+        return _retry_room(body, user_id, previous)
 
     # 생성자 자신을 멤버로 추가
     await member_model.add(room_id, user_id, db)
