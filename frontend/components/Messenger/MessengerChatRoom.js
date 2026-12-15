@@ -12,6 +12,7 @@ import { useLightbox } from '@/components/common/LightboxProvider';
 import { showToast } from '@/components/Layout/Toast';
 import { buildSendMessage, formatFileSize } from '@/library/messengerCompose';
 import { isChatViewing, mergeMissedMessages } from '@/library/chatRoomSync';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 
 const isImageType = (fileType) => fileType?.startsWith('image/');
 
@@ -24,6 +25,7 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
   const [roomType, setRoomType] = useState('dm');
   const [members, setMembers] = useState([]);
   const [isEditing, setIsEditing] = useState(false);
+  useUpdateBlocker('editing', isEditing);
   const [editName, setEditName] = useState('');
   const [myLastReadAt, setMyLastReadAt] = useState(null);
   const [showUnreadDivider, setShowUnreadDivider] = useState(true);
@@ -227,14 +229,15 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
       setIsEditing(false);
       return;
     }
+    const finish = beginUpdateBlock('saving');
     try {
       const res = await axios.patch(`/chat/${roomId}/name`, { room_name: trimmed });
       if (res.data.status) {
         setRoomName(res.data.room_name);
+        setIsEditing(false);
         window.dispatchEvent(new CustomEvent('chat:new_message'));
       }
-    } catch {}
-    setIsEditing(false);
+    } catch {} finally { finish(); }
   };
 
   const handleEditKeyDown = (e) => {

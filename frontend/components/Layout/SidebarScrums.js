@@ -83,9 +83,11 @@ export default function SidebarScrums({ onCreateScrum, savedOrder, onOrderChange
   const [leaveTarget, setLeaveTarget] = useState(null); // { id, name } | null
   const rename = useInlineRename(async (id, name) => {
     try {
-      await axios.patch(`/scrum/${id}`, { name });
+      const res = await axios.patch(`/scrum/${id}`, { name });
+      if (!res.data.status) return res;
       fetchBoards();
       window.dispatchEvent(new Event('scrum:updated'));
+      return res;
     } catch {}
   });
 

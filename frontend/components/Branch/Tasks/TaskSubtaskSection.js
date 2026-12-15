@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, X, Loader } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import Avatar from '@/components/common/Avatar';
@@ -32,6 +33,7 @@ export default function TaskSubtaskSection({
 }) {
   const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
+  useUpdateBlocker('draft', adding);
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
   const [createError, setCreateError] = useState('');
@@ -81,6 +83,7 @@ export default function TaskSubtaskSection({
     const trimmed = title.trim();
     if (!trimmed || busy) return;
     setBusy(true);
+    const finish = beginUpdateBlock('saving');
     setCreateError('');
     try {
       const res = await axios.post(`/branches/${branchId}/tasks`, {
@@ -105,6 +108,7 @@ export default function TaskSubtaskSection({
     } catch {
       setCreateError(t('branchTasks.subtasks.createFailedRetry'));
     } finally {
+      finish();
       setBusy(false);
     }
   };

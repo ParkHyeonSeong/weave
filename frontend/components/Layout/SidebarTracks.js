@@ -83,9 +83,11 @@ export default function SidebarTracks({ onCreateTrack, savedOrder, onOrderChange
   const [leaveTarget, setLeaveTarget] = useState(null); // { id, name } | null
   const rename = useInlineRename(async (id, name) => {
     try {
-      await axios.patch(`/tracks/${id}`, { track_name: name });
+      const res = await axios.patch(`/tracks/${id}`, { track_name: name });
+      if (!res.data.status) return res;
       fetchTracks();
       window.dispatchEvent(new Event('track:updated'));
+      return res;
     } catch {}
   });
 

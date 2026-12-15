@@ -1,6 +1,8 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { axios } from '@/library/_axios';
+import { useUpdateBlocker } from '@/library/updateSafety';
+import useSaveBlocker from '@/hooks/useSaveBlocker';
 import TrackHeader from './TrackHeader';
 import SourcePickerSidebar from './SourcePicker/SourcePickerSidebar';
 import TrackFlowCanvas from './Flow/TrackFlowCanvas';
@@ -84,6 +86,10 @@ export default function TrackDetail() {
   // debounced position save용 ref
   const positionSaveTimer = useRef(null);
   const pendingPositions = useRef(new Map());
+  const [positionsQueued, setPositionsQueued] = useState(false);
+  const trackSave = useSaveBlocker(trackId);
+  useUpdateBlocker('saving', positionsQueued);
+  useUpdateBlocker('editing', !!bulkAddMode);
 
   // SourcePicker 재조회 트리거: items add/remove마다 +1
   const [sourceReloadKey, setSourceReloadKey] = useState(0);
@@ -302,10 +308,11 @@ export default function TrackDetail() {
       ([item_id, pos]) => ({ item_id, position_x: pos.x, position_y: pos.y })
     );
     pendingPositions.current.clear();
+    setPositionsQueued(false);
     try {
-      await axios.patch(`/tracks/${trackId}/items/positions`, { positions });
+      await trackSave(positions.map(p => p.item_id), axios.patch(`/tracks/${trackId}/items/positions`, { positions }));
     } catch {}
-  }, [trackId]);
+  }, [trackId, trackSave]);
 
   const handleItemPositionChange = useCallback((itemId, position) => {
     // 낙관적 갱신
@@ -314,6 +321,7 @@ export default function TrackDetail() {
     ));
     // 누적 후 debounced 저장
     pendingPositions.current.set(itemId, position);
+    setPositionsQueued(true);
     if (positionSaveTimer.current) clearTimeout(positionSaveTimer.current);
     positionSaveTimer.current = setTimeout(flushPositionsNow, 500);
   }, [flushPositionsNow]);
@@ -426,7 +434,7 @@ export default function TrackDetail() {
   }));
 
   return (
-    <div className="Track">
+    <div className="Track" data-update-screen="track">
       <TrackHeader
         track={{
           track_id: track.track_id,

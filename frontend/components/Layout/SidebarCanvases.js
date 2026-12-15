@@ -11,6 +11,7 @@ import PageMoveModal from '@/components/modal/PageMoveModal';
 import useContextMenu from '@/components/common/useContextMenu';
 import ContextMenu from '@/components/common/ContextMenu';
 import useInlineRename from '@/components/common/useInlineRename';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { buildSpaceMenu } from './spaceMenu';
 import { showToast } from '@/components/Layout/Toast';
 import {
@@ -49,6 +50,7 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
   // 인라인 생성: { canvasId, type: 'document'|'folder' }
   const [inlineCreate, setInlineCreate] = useState(null);
   const [inlineTitle, setInlineTitle] = useState('');
+  useUpdateBlocker('draft', !!inlineCreate);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -266,6 +268,7 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
 
   // Document/Typst 즉시 생성 → 편집 모드로 이동
   const handleQuickCreate = async (canvasId, type, parentPageId = null) => {
+    const finish = beginUpdateBlock('saving');
     try {
       const body = { title: 'Untitled', type };
       if (parentPageId) body.parent_page_id = parentPageId;
@@ -277,12 +280,13 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
         window.dispatchEvent(new CustomEvent('canvas:page_created'));
         router.push(`/canvas/${canvasId}/${res.data.page_id}?edit=1`);
       }
-    } catch {}
+    } catch {} finally { finish(); }
   };
 
   // 인라인 생성 핸들러 (폴더용)
   const handleInlineCreate = async () => {
     if (!inlineTitle.trim() || !inlineCreate) return;
+    const finish = beginUpdateBlock('saving');
     try {
       const body = {
         title: inlineTitle.trim(),
@@ -299,7 +303,7 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
           router.push(`/canvas/${inlineCreate.canvasId}/${res.data.page_id}`);
         }
       }
-    } catch {}
+    } catch {} finally { finish(); }
   };
 
   // 폴더 내 아이템 추가
@@ -340,6 +344,7 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
 
   // 이름변경
   const [renamingPage, setRenamingPage] = useState(null); // { canvasId, pageId, title }
+  useUpdateBlocker('editing', !!renamingPage);
 
   const requestRenamePage = (canvasId, page) => {
     setRenamingPage({ canvasId, pageId: page.page_id, title: page.title });
@@ -347,12 +352,14 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
 
   const executeRenamePage = async (newTitle) => {
     if (!renamingPage || !newTitle.trim()) { setRenamingPage(null); return; }
+    const finish = beginUpdateBlock('saving');
     try {
-      await axios.patch(`/canvases/${renamingPage.canvasId}/pages/${renamingPage.pageId}`, { title: newTitle.trim() });
+      const res = await axios.patch(`/canvases/${renamingPage.canvasId}/pages/${renamingPage.pageId}`, { title: newTitle.trim() });
+      if (!res.data.status) return;
       window.dispatchEvent(new CustomEvent('canvas:page_updated'));
       fetchPages(renamingPage.canvasId);
-    } catch {}
-    setRenamingPage(null);
+      setRenamingPage(null);
+    } catch {} finally { finish(); }
   };
 
   // 복제
@@ -453,9 +460,11 @@ export default function SidebarCanvases({ onCreateCanvas, savedOrder, onOrderCha
   const [leaveTarget, setLeaveTarget] = useState(null); // { id, name } | null
   const renameCanvas = useInlineRename(async (id, name) => {
     try {
-      await axios.patch(`/canvases/${id}`, { canvas_name: name });
+      const res = await axios.patch(`/canvases/${id}`, { canvas_name: name });
+      if (!res.data.status) return res;
       fetchCanvases();
       window.dispatchEvent(new Event('canvas:created'));
+      return res;
     } catch {}
   });
 

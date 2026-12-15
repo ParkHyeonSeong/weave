@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, GitPullRequest, X } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { getErrorCode } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 
@@ -20,6 +21,7 @@ export default function TaskGithubRefSection({ branchId, taskId }) {
   const [url, setUrl] = useState('');
   const [linking, setLinking] = useState(false);
   const [err, setErr] = useState('');
+  useUpdateBlocker(err ? 'failed' : 'draft', showAdd && !!url);
 
   const fetchRefs = useCallback(async () => {
     if (!branchId || !taskId) return;
@@ -42,6 +44,7 @@ export default function TaskGithubRefSection({ branchId, taskId }) {
   const handleLink = async () => {
     const value = url.trim();
     if (!value || linking) return;
+    const finish = beginUpdateBlock('saving');
     setLinking(true);
     setErr('');
     try {
@@ -59,8 +62,10 @@ export default function TaskGithubRefSection({ branchId, taskId }) {
       }
     } catch {
       setErr(t('branchTasks.github.linkFailed'));
+    } finally {
+      finish();
+      setLinking(false);
     }
-    setLinking(false);
   };
 
   const handleUnlink = async (e, refId) => {

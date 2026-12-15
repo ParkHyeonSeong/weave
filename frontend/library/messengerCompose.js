@@ -1,3 +1,5 @@
+import { registerUpdateBlocker } from './updateSafety';
+
 // ```(트리플 백틱) 짝이 안 맞으면(홀수) 코드 작성 중
 export function isCodeMode(text) {
   return ((text || '').match(/```/g) || []).length % 2 === 1;
@@ -55,7 +57,7 @@ export function roomDraftKey(roomId) {
 }
 
 export function loadRoomDraft(key) {
-  return (key && roomDrafts.get(key)) || null;
+  return (key && roomDrafts.get(key)?.draft) || null;
 }
 
 // 업로드가 끝난 첨부만 남긴다(업로드 중이던 파일은 떠나는 작성부와 함께 버려진다).
@@ -65,8 +67,18 @@ export function saveRoomDraft(key, draft) {
   const pendingFiles = draft.pendingFiles.filter((f) => f.status === 'done');
   const empty = !draft.input && !draft.attachedTask && !draft.attachedDoc && !draft.attachedIssue
     && pendingFiles.length === 0;
-  if (empty) roomDrafts.delete(key);
-  else roomDrafts.set(key, { ...draft, pendingFiles });
+  const current = roomDrafts.get(key);
+  if (empty) {
+    roomDrafts.delete(key);
+    current?.release();
+    return;
+  }
+  // 접힌 방의 초안도 계속 보호하되, 다른 계정으로 바뀌면 방 번호도 노출하지 않는다.
+  const roomId = Number(key.split(':')[1]);
+  const release = current?.release ?? registerUpdateBlocker(() =>
+    roomDraftKey(roomId) === key ? { reason: 'chat', roomId } : null
+  );
+  roomDrafts.set(key, { draft: { ...draft, pendingFiles }, release });
 }
 
 export function formatFileSize(bytes) {

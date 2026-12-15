@@ -6,6 +6,7 @@ import ColorPicker from '@/components/common/ColorPicker';
 import { ENTITY_SURFACE_PROFILES, entityBorderStyle, entityTintStyle } from '@/library/entityTint';
 import { HEX_RE } from '@/library/entityAppearance';
 import { LABEL_NAME_MAX, labelSaveErrorText, validateLabelDraft } from '@/library/labelEdit';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 
 // 미리보기 타일 바탕 = 라벨 칩이 실제로 얹히는 두 테마의 표면(default 프로파일, 토큰의 JS 복제본)
 const SURFACES = ENTITY_SURFACE_PROFILES.default;
@@ -44,6 +45,7 @@ export default function LabelEditPopover({ label, labels, presets, anchorRef, on
   const [color, setColor] = useState(label.color);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  useUpdateBlocker('failed', !!saveError);
   const aliveRef = useRef(true);       // 닫힌 뒤 도착한 응답은 아무것도 하지 않는다
   const focusRafRef = useRef(0);       // 실패 뒤 예약한 포커스 처리 — 편집창이 사라지면 취소한다
 
@@ -94,10 +96,13 @@ export default function LabelEditPopover({ label, labels, presets, anchorRef, on
     // 저장 중에는 입력·버튼이 비활성이라 포커스가 문서로 빠진다 — 편집창 자신에 두어 키 처리가 살아 있게
     dialogRef.current?.focus({ preventScroll: true });
     let result;
+    const finish = beginUpdateBlock('saving');
     try {
       result = await onApply(changes);
     } catch {
       result = { ok: false, network: true };   // 결과 계약 밖의 예외도 '저장 중'에 갇히지 않게
+    } finally {
+      finish();
     }
     if (!aliveRef.current) return;   // 기다리는 사이 편집창이 닫혔다(패널 닫힘 등)
     if (result?.ok) {

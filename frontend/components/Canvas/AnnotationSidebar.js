@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import Avatar from '@/components/common/Avatar';
 import ConfirmModal from '@/components/modal/ConfirmModal';
 import IssueEditor from '@/components/Branch/Tasks/IssueEditor';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 
 
 export default function AnnotationSidebar({
@@ -35,6 +36,7 @@ export default function AnnotationSidebar({
   const [replyingTo, setReplyingTo] = useState(null);
   const [menuOpenId, setMenuOpenId] = useState(null);
   const [editingReplyId, setEditingReplyId] = useState(null);
+  useUpdateBlocker('comment', isOpen && (!!newAnnotationData || replyingTo != null || editingReplyId != null));
   const [deleteTarget, setDeleteTarget] = useState(null); // 삭제 확인 중인 스레드
   const newCommentRef = useRef(null);
   const replyEditorRef = useRef(null);
@@ -89,23 +91,34 @@ export default function AnnotationSidebar({
     if (!newCommentRef.current || newCommentRef.current.isEmpty()) return;
     const html = newCommentRef.current.getHTML();
     if (onSubmitNewAnnotation) {
-      await onSubmitNewAnnotation(html);
+      const finish = beginUpdateBlock('saving');
+      try { await onSubmitNewAnnotation(html); } finally { finish(); }
     }
   };
 
   const handleSubmitReply = async (annotationId) => {
     if (!replyEditorRef.current || replyEditorRef.current.isEmpty()) return;
     const html = replyEditorRef.current.getHTML();
-    await onCreateReply(annotationId, html);
-    replyEditorRef.current.clearContent();
-    setReplyingTo(null);
+    const finish = beginUpdateBlock('saving');
+    try {
+      const saved = await onCreateReply(annotationId, html);
+      if (!saved || replyEditorRef.current?.getHTML() !== html) return;
+      setReplyingTo((current) => current === annotationId ? null : current);
+    } finally {
+      finish();
+    }
   };
 
   const handleSubmitEdit = async (annotationId, replyId) => {
     if (!editReplyRef.current || editReplyRef.current.isEmpty()) return;
     const html = editReplyRef.current.getHTML();
     // 실패하면(이유는 onUpdateReply가 알린다) 편집창과 고친 내용을 그대로 둔다
-    if (!(await onUpdateReply(annotationId, replyId, html))) return;
+    const finish = beginUpdateBlock('saving');
+    try {
+      if (!(await onUpdateReply(annotationId, replyId, html))) return;
+    } finally {
+      finish();
+    }
     // 성공해도 응답을 기다리는 사이 이어서 고쳤거나 다른 답글 편집으로 옮겼으면 그 편집창은 닫지 않는다 — 닫으면
     // 아직 저장하지 않은 새 내용이 사라진다
     if (editReplyRef.current?.getHTML() !== html) return;

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { X, CalendarCheck, Globe, Lock, Check } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock } from '@/library/updateSafety';
 import { getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +36,7 @@ export default function CreateScrumBoard({ onClose, onCreated }) {
     e.preventDefault();
     if (!name.trim() || loading) return;
     setError(''); setLoading(true);
+    const finish = beginUpdateBlock('saving');
     try {
       const res = await axios.post('/scrum', {
         name: name.trim(),
@@ -55,7 +57,10 @@ export default function CreateScrumBoard({ onClose, onCreated }) {
       }
     } catch (err) {
       setError(err?.response?.data?.detail?.[0]?.msg || t('modal.createScrum.createFailed'));
-    } finally { setLoading(false); }
+    } finally {
+      finish();
+      setLoading(false);
+    }
   };
 
   return (

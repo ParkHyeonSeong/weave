@@ -20,6 +20,7 @@ vi.mock('@/library/_axios', () => ({
 
 import '@/library/i18n';
 import { axios } from '@/library/_axios';
+import { getUpdateBlockers } from './updateSafety';
 import AnnotationSidebar from '@/components/Canvas/AnnotationSidebar';
 import { mentionPluginKey } from '@/components/Canvas/extensions/MentionExtension';
 
@@ -159,6 +160,25 @@ it('저장된 주석과 답글의 문서·이슈를 열 때 카드 선택과 답
   } finally {
     window.removeEventListener('canvas:ref_click', onRef);
   }
+});
+
+it('미리보기에 가려진 답글과 저장 거절 후 남은 초안은 취소할 때까지 전환을 막는다', async () => {
+  const save = Promise.withResolvers();
+  await render({ onCreateReply: vi.fn(() => save.promise) });
+  await click(btn('Reply', card(41)));
+  const editor = editorIn('.AnnotationSidebar__ReplyEditor');
+  await act(async () => { editor.commands.setContent('<p>댓글</p>'); });
+  document.querySelector('.AnnotationSidebar').style.display = 'none';
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'comment' });
+  expect(props.onCreateReply).not.toHaveBeenCalled();
+  document.querySelector('.AnnotationSidebar').style.display = '';
+  await click(btn('Reply', card(41)));
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
+  await act(async () => save.resolve(null));
+  expect(editorIn('.AnnotationSidebar__ReplyEditor')?.getHTML()).toBe('<p>댓글</p>');
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'comment' });
+  await click(btn('Cancel', card(41)));
+  expect(getUpdateBlockers()).toEqual([]);
 });
 
 describe('내 답글 수정', () => {

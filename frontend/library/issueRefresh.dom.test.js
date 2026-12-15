@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { axios } from '@/library/_axios';
+import { getUpdateBlockers } from './updateSafety';
 import i18n from '@/library/i18n';
 import IssuePage from '@/pages/branch/[id]/task/[taskId]/issue/[issueId]';
 
@@ -79,6 +80,29 @@ function expectMath() {
     expect(body.querySelector('[data-latex="a+b"] .katex-display')).toBeTruthy();
   }
 }
+
+it('편집·답글 저장 거절 시 각각의 초안을 유지하고 명시적으로 취소·등록할 때까지 전환하지 않는다', async () => {
+  const reasons = () => getUpdateBlockers().map(item => item.reason);
+  await openIssue();
+  expect(reasons()).toEqual([]);
+  await editCard(bodyCard);
+  expect(reasons()).toContain('editing');
+  axios.patch.mockResolvedValueOnce({ data: { status: false } });
+  await click('.IssueDetail__SaveBtn');
+  expect(find(draft)?.textContent).toContain('unsaved');
+  expect(reasons()).toContain('editing');
+  await type(reply, 'posted');
+  await click('.IssueDetail__CancelBtn');
+  expect(reasons()).toContain('comment');
+  expect(axios.post).not.toHaveBeenCalled();
+  axios.post.mockResolvedValueOnce({ data: { status: false } });
+  await click(submit);
+  expect(reasons()).toContain('comment');
+  await click(submit);
+  await act(async () => refresh.resolve(detail()));
+  expect(reasons()).toEqual([]);
+  expect(find('[data-update-screen=issue]')).toBeTruthy();
+});
 
 it.each(['close', 'reopen', 'comments'])('%s 저장 성공 후 재조회 실패에도 본문·댓글 수식이 남는다', async (action) => {
   await openIssue({ status: action === 'reopen' ? 'closed' : 'open' });

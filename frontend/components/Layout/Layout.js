@@ -22,6 +22,7 @@ import { showToast } from './Toast';
 import useMobile from '@/hooks/useMobile';
 import usePictureInPicture from '@/hooks/usePictureInPicture';
 import useHomeLaunchTransition from '@/library/useHomeLaunchTransition';
+import { useUpdateBlocker } from '@/library/updateSafety';
 
 const MESSENGER_MIN_WIDTH = 280;
 const MESSENGER_DEFAULT_WIDTH = 320;
@@ -92,6 +93,8 @@ export default function Layout({ children }) {
   const refreshingRef = useRef(false);
   const rerunRef = useRef(false);
   const { isSupported: isPipSupported, isPipActive, portalContainer: pipContainer, openPip, closePip } = usePictureInPicture();
+  // PiP 입력과 한글 조합 이벤트는 메인 문서로 전파되지 않는다.
+  useUpdateBlocker('editing', isPipActive || showCreateBranch || showCreateCanvas || showCreateTrack || showCreateScrum);
   // WS 핸들러가 메신저가 그려진 문서를 알게 한다 — PiP면 그 창의 문서다("보는 중" 판단에 쓴다).
   const pipContainerRef = useRef(null);
   pipContainerRef.current = pipContainer;

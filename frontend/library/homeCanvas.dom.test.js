@@ -18,6 +18,7 @@ vi.mock('@dnd-kit/core', async importOriginal => ({
   useDraggable: () => ({ setNodeRef() {}, attributes: {}, listeners: {}, isDragging: false }),
 }));
 import { UiPrefsProvider } from './UiPrefsContext';
+import { getUpdateBlockers } from './updateSafety';
 import HomeView from '@/components/Home/HomeView';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,6 +64,25 @@ afterEach(() => {
 });
 
 describe('home cell editing', () => {
+  it('홈 편집을 종료해도 배치 저장 중이거나 마지막 저장이 실패했다면 전환하지 않는다', async () => {
+    const patch = Promise.withResolvers();
+    api.patch.mockReturnValueOnce(patch.promise);
+    const reasons = () => getUpdateBlockers().map(item => item.reason);
+    await click(editButton());
+    expect(reasons()).toContain('editing');
+    const move = () => key(tile('app:branch').querySelector('.HomeCanvas__Move'), 'ArrowDown');
+    await move();
+    await click(editButton());
+    expect(reasons()).toContain('saving');
+    await act(async () => patch.resolve({ data: { status: false } }));
+    expect(reasons()).toContain('failed');
+    await click(editButton());
+    await move();
+    await click(editButton());
+    expect(reasons()).toEqual([]);
+    expect(container.querySelector('[data-update-screen=home]')).toBeTruthy();
+  });
+
   it('waits for personal preferences before showing tiles or fetching widgets', async () => {
     act(() => root.render(null));
     let finish;

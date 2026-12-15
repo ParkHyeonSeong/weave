@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/router';
 import { ArrowLeft } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import IssueEditor from './IssueEditor';
@@ -17,12 +18,14 @@ export default function CreateIssuePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const editorRef = useRef(null);
+  useUpdateBlocker('draft', true);
 
   const handleSubmit = async () => {
     if (!title.trim() || loading) return;
 
     setError('');
     setLoading(true);
+    const finish = beginUpdateBlock('saving');
     try {
       const html = editorRef.current?.getHTML() || '';
       const isEmpty = editorRef.current?.isEmpty();
@@ -41,6 +44,7 @@ export default function CreateIssuePage() {
     } catch {
       setError(t('branchTasks.createIssue.failedRetry'));
     } finally {
+      finish();
       setLoading(false);
     }
   };

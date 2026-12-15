@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import i18next from '@/library/i18n';
 import LabelTagInput from '@/components/common/LabelTagInput';
+import { getUpdateBlockers } from './updateSafety';
 import { entityBorderStyle, entityTintStyle } from '@/library/entityTint';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -155,10 +156,12 @@ describe('저장', () => {
     expect(props.onUpdateLabel).toHaveBeenCalledTimes(1);
     expect(props.onUpdateLabel).toHaveBeenCalledWith(32, { label_name: '사용성 개선' });
     expect(applyBtn().textContent).toBe('적용 중…');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
     expect(applyBtn().disabled).toBe(true);
     await act(async () => { save.resolve({ ok: true }); });
     await frame();
     expect(dialog()).toBeNull();
+    expect(getUpdateBlockers()).toEqual([]);
     expect(document.activeElement).toBe(chipEdit('UX 개선'));   // 연 버튼으로 돌아온다
   });
 
@@ -316,6 +319,7 @@ describe('저장 대기 중 편집 대상 — 초안·저장 대상·늦은 응�
     await act(async () => { first.resolve({ ok: false, code: null, category: 'server', network: false }); });
     await frame();
     expect(nameInput().value).toBe('사용성 개선');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
     await click(applyBtn());                     // 다시 적용
     expect(save.mock.calls).toEqual([
       [32, { label_name: '사용성 개선' }],

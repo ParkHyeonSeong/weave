@@ -1,9 +1,13 @@
 import { useState, useRef } from 'react';
+import { useUpdateBlocker } from '@/library/updateSafety';
+import useSaveBlocker from '@/hooks/useSaveBlocker';
 
-// onSave(id, newName) → Promise. 항목 라벨을 인풋으로 치환할 때 사용.
+// onSave(id, newName) → 저장 응답. 항목 라벨을 인풋으로 치환할 때 사용.
 export default function useInlineRename(onSave) {
   const [editingId, setEditingId] = useState(null);
   const [value, setValue] = useState('');
+  const trackSave = useSaveBlocker();
+  useUpdateBlocker('editing', editingId != null);
   // Enter 시 submit → 인풋 언마운트 → onBlur → submit 재호출되는 이중 저장을 막는 가드.
   const doneRef = useRef(false);
 
@@ -19,7 +23,7 @@ export default function useInlineRename(onSave) {
     const v = value.trim();
     const id = editingId;
     setEditingId(null);
-    if (v && id != null) await onSave(id, v);
+    if (v && id != null) await trackSave(id, onSave(id, v));
   };
 
   const inputProps = {

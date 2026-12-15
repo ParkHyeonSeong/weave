@@ -83,9 +83,11 @@ export default function SidebarBranches({ onCreateBranch, savedOrder, onOrderCha
   const [leaveTarget, setLeaveTarget] = useState(null); // { id, name } | null
   const rename = useInlineRename(async (id, name) => {
     try {
-      await axios.patch(`/branches/${id}`, { branch_name: name });
+      const res = await axios.patch(`/branches/${id}`, { branch_name: name });
+      if (!res.data.status) return res;
       fetchBranches();
       window.dispatchEvent(new Event('branch:created'));
+      return res;
     } catch {}
   });
 

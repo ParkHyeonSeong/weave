@@ -8,6 +8,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
+import { useUpdateBlocker } from '@/library/updateSafety';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
@@ -87,6 +88,7 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
 
   // 제목 편집
   const [editingTitle, setEditingTitle] = useState(false);
+  useUpdateBlocker('editing', editingTitle);
   const [titleValue, setTitleValue] = useState('');
   const titleRef = useRef(null);
 

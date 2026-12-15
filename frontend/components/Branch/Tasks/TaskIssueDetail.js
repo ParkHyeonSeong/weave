@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/router';
 import { ArrowLeft, CircleDot, MoreHorizontal, Pencil, Copy, Trash2, XCircle, CheckCircle2 } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useRefHydration } from '@/library/refHydration';
 import { useMathHydration } from '@/library/mathRender';
@@ -40,6 +41,8 @@ export default function TaskIssueDetail() {
 
   // 댓글 편집
   const [editingCommentId, setEditingCommentId] = useState(null);
+  useUpdateBlocker('editing', editingTitle || editingBody);
+  useUpdateBlocker('comment', editingCommentId != null || !composerEmpty);
 
   // 메뉴
   const [openMenuId, setOpenMenuId] = useState(null);
@@ -93,9 +96,11 @@ export default function TaskIssueDetail() {
   const runEdit = async (edit, ...args) => {
     if (busy) return;
     setPendingWrite('edit');
+    const finish = beginUpdateBlock('saving');
     try {
       await edit(...args);
     } finally {
+      finish();
       setPendingWrite(null);
     }
   };
@@ -111,6 +116,7 @@ export default function TaskIssueDetail() {
     const payload = isComment ? { content: html } : html ? { comment: html } : {};
     setPendingWrite('reply');
     setRefreshFailed(false);
+    const finish = beginUpdateBlock('saving');
     try {
       const { data } = await axios.post(`${issueUrl}/${action}`, payload);
       if (!data.status) return;
@@ -125,6 +131,7 @@ export default function TaskIssueDetail() {
     } catch {
       // 저장에 실패하면 입력한 댓글을 유지한다.
     } finally {
+      finish();
       setPendingWrite(null);
     }
   };
@@ -141,10 +148,10 @@ export default function TaskIssueDetail() {
       });
       if (res.data.status) {
         setIssue((prev) => ({ ...prev, title: titleValue.trim() }));
+        setEditingTitle(false);
         window.dispatchEvent(new Event('issue:updated'));
       }
     } catch {}
-    setEditingTitle(false);
   };
 
   // 본문 저장
@@ -166,9 +173,9 @@ export default function TaskIssueDetail() {
       });
       if (res.data.status) {
         setIssue((prev) => ({ ...prev, body: val, updated_at: new Date().toISOString() }));
+        setEditingBody(false);
       }
     } catch {}
-    setEditingBody(false);
   };
 
   // 댓글 수정
@@ -187,9 +194,9 @@ export default function TaskIssueDetail() {
           )
         );
         setTimeline((prev) => prev.map((item) => (item.kind === 'comment' && item.comment_id === commentId) ? { ...item, content: html, updated_at: new Date().toISOString() } : item));
+        setEditingCommentId(null);
       }
     } catch {}
-    setEditingCommentId(null);
   };
 
   // 댓글 삭제
@@ -235,7 +242,7 @@ export default function TaskIssueDetail() {
   const isEdited = (item) => item.updated_at && item.updated_at !== item.created_at;
 
   return (
-    <div className="IssueDetail">
+    <div className="IssueDetail" data-update-screen="issue">
       {/* 헤더 */}
       <div className="IssueDetail__Header">
         <button

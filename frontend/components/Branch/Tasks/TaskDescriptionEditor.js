@@ -13,6 +13,7 @@ import { MarkdownClipboardExtension } from '@/components/Canvas/extensions/Markd
 import RawMarkdownEditor from '@/components/common/RawMarkdownEditor';
 import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode } from '@/library/rawMode';
+import { useUpdateBlocker } from '@/library/updateSafety';
 import { WEAVE_CORE_EXTENSION_OPTIONS } from '@/library/editorCoreOptions';
 
 // 슬래시 메뉴는 편집기에 포커스를 둔다. 별도 입력창으로 이동할 때만 저장을 미룬다.
@@ -24,6 +25,7 @@ function hasPopupInput(state) {
 }
 
 export default function TaskDescriptionEditor({ content, onSave, branchId }) {
+  useUpdateBlocker('editing', true);
   const { t } = useTranslation();
   const savedRef = useRef(false);
   const richRef = useRef(null); // 원문 모드 동안 숨겨 두는 일반 모드 편집기 영역

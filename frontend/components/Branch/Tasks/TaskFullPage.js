@@ -9,6 +9,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
+import { useUpdateBlocker } from '@/library/updateSafety';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
@@ -79,6 +80,7 @@ export default function TaskFullPage() {
 
   // 제목 편집
   const [editingTitle, setEditingTitle] = useState(false);
+  useUpdateBlocker('editing', editingTitle);
   const [titleValue, setTitleValue] = useState('');
 
   // 설명 편집
@@ -158,7 +160,7 @@ export default function TaskFullPage() {
   const displayId = task.display_id || `${branchKey}-${task.display_number}`;
 
   return (
-    <div className="TaskFullPage">
+    <div className="TaskFullPage" data-update-screen="task">
       {/* 헤더 */}
       <div className="TaskFullPage__Header">
         <div className="TaskFullPage__HeaderLeft">

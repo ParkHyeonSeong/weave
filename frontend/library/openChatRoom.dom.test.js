@@ -24,6 +24,7 @@ vi.mock('@/components/Messenger/MessengerUserList', () => ({ default: () => null
 vi.mock('@/components/Messenger/MessengerNewChat', () => ({ default: () => null }));
 
 import { axios } from '@/library/_axios';
+import { getUpdateBlockers } from './updateSafety';
 import { ThemeProvider } from '@/library/theme';
 import Layout from '@/components/Layout/Layout';
 import UnreadMessages from '@/components/Home/DashboardWidgets/UnreadMessages';
@@ -104,6 +105,23 @@ async function clickChatMentionInBell() {
   const row = document.querySelector('.Header__NotiItem');
   await act(async () => { row.click(); });
 }
+
+it('별도 메신저 창 안의 입력은 메인 문서에서 확인할 수 없어 창을 닫을 때까지 업데이트를 보류한다', async () => {
+  const pip = new EventTarget();
+  pip.document = document.implementation.createHTMLDocument();
+  vi.stubGlobal('documentPictureInPicture', { requestWindow: async () => pip });
+  try {
+    sessionStorage.setItem('messenger_open', 'true');
+    await mount();
+    await act(async () => { document.querySelector('.Messenger__PopOutBtn').click(); });
+    expect(pip.document.querySelector('.Messenger')).toBeTruthy();
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'editing' });
+    await act(async () => { pip.dispatchEvent(new Event('pagehide')); });
+    expect(getUpdateBlockers()).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('종 알림의 채팅 멘션 → 메신저와 그 방이 함께 열린다', () => {
   it.each([['데스크톱', false], ['휴대폰', true]])(

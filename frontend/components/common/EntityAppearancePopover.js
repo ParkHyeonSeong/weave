@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { axios } from '@/library/_axios';
+import useSaveBlocker from '@/hooks/useSaveBlocker';
 import ColorPicker from './ColorPicker';
 import IconPicker from './IconPicker';
 import EntityIcon from './EntityIcon';
@@ -26,6 +27,7 @@ export default function EntityAppearancePopover({
   const [color, setColor] = useState(initialColor || DEFAULT_COLORS[entityType] || DEFAULT_COLORS.branch);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const trackSave = useSaveBlocker(isOpen ? entityId : null);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const popoverRef = useRef(null);
 
@@ -71,7 +73,7 @@ export default function EntityAppearancePopover({
     setSaving(true);
     try {
       const { url, event } = ENTITY_CONFIG[entityType];
-      const res = await axios.patch(url(entityId), { color, icon });
+      const res = await trackSave('appearance', axios.patch(url(entityId), { color, icon }));
       if (res.data.status) {
         window.dispatchEvent(new Event(event));
         onClose();

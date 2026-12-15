@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useImperativeHandle, forwardRef } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useImperativeHandle, forwardRef } from 'react';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { useTranslation } from 'react-i18next';
 import { Paperclip, File as FileIcon, Send, X } from 'lucide-react';
 import { axios } from '@/library/_axios';
@@ -67,13 +68,16 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   const [pendingFiles, setPendingFiles] = useState(draft?.pendingFiles ?? []);
   const [isDragOver, setIsDragOver] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploadFailed, setUploadFailed] = useState(false);
+  useUpdateBlocker('failed', uploadFailed);
+  useUpdateBlocker('draft', !draftKey && !!(input || attachedTask || attachedDoc || attachedIssue || pendingFiles.length));
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const justSelectedRef = useRef(false);
   const dragCounterRef = useRef(0);
   // 쓰는 동안 그 방 초안을 계속 남긴다. 떠날 때만 남기면 팝아웃 전환처럼 같은 방이 한 번에 다시
   // 그려질 때 새 작성부가 옛 작성부보다 먼저 초안을 읽는다. 보내서 비면 초안이 지워진다.
-  useEffect(() => {
+  useLayoutEffect(() => {
     saveRoomDraft(draftKey, { input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles });
   }, [draftKey, input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles]);
   // 떠날 때 초안에 남지 않은 미리보기(업로드 중이던 파일 등)만 해제한다 — 남은 것은 돌아왔을 때 다시 보인다.
@@ -140,6 +144,8 @@ const MessengerComposer = forwardRef(function MessengerComposer(
       }];
     });
 
+    const finishUpload = beginUpdateBlock('upload');
+    setUploadFailed(false);
     try {
       const formData = new FormData();
       formData.append('file', file);
@@ -159,14 +165,18 @@ const MessengerComposer = forwardRef(function MessengerComposer(
           file_type: res.data.file_type, file_size: res.data.file_size,
         } : f));
       } else {
+        setUploadFailed(true);
         const err = getError(res.data);
         const msg = errorText(err.code, err.category) ?? t('messenger.composer.uploadFailed');
         showToast(msg, 'error');
         setPendingFiles((prev) => prev.filter((f) => f.id !== tempId));
       }
     } catch {
+      setUploadFailed(true);
       showToast(uploadErrorMessage(t), 'error');
       setPendingFiles((prev) => prev.filter((f) => f.id !== tempId));
+    } finally {
+      finishUpload();
     }
   };
 
@@ -240,11 +250,14 @@ const MessengerComposer = forwardRef(function MessengerComposer(
     };
 
     setSending(true);
+    const finish = beginUpdateBlock('saving');
     let ok = false;
     try { ok = await onSubmit(payload); } catch { ok = false; }
+    finish();
     setSending(false);
 
     if (ok) {
+      setUploadFailed(false);
       setInput('');
       setAttachedTask(null);
       setAttachedDoc(null);

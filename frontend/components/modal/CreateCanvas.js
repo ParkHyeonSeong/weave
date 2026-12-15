@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X, Globe, Lock } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock } from '@/library/updateSafety';
 import { getErrorCode } from '@/library/errorCode';
 import { useTranslation } from 'react-i18next';
 
@@ -25,6 +26,7 @@ export default function CreateCanvas({ onClose }) {
 
     setError('');
     setLoading(true);
+    const finish = beginUpdateBlock('saving');
     try {
       const res = await axios.post('/canvases', {
         canvas_name: canvasName.trim(),
@@ -42,6 +44,7 @@ export default function CreateCanvas({ onClose }) {
     } catch {
       setError(t('modal.createCanvas.createFailed'));
     } finally {
+      finish();
       setLoading(false);
     }
   };

@@ -5,6 +5,7 @@ import { getErrorCode, getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import { labelSaveFailure } from '@/library/labelEdit';
 import { showToast } from '@/components/Layout/Toast';
+import useSaveBlocker from './useSaveBlocker';
 
 /**
  * 서버 스냅샷에 "진행 중인 하위태스크 상태"를 덮어씌운다.
@@ -126,6 +127,7 @@ export default function useTaskDetail(branchId, taskId) {
     ownerRef.current = { branchId, taskId, seq: 0 };
   }
   const owner = ownerRef.current;
+  const trackSave = useSaveBlocker(owner);
   // 최초 GET이 진행 중일 때 들어온 외부 task:updated. 지금 재조회하면 최초 GET을 폐기시키므로
   // 버리지 말고 적어 뒀다가, 최초 GET이 정리된 뒤 딱 한 번 수렴시킨다.
   const pendingResync = useRef(false);
@@ -304,7 +306,7 @@ export default function useTaskDetail(branchId, taskId) {
     setTask((prev) => (prev ? apply(prev) : prev));
     let failure = null;
     try {
-      const res = await request();
+      const res = await trackSave(key, request());
       // 컨트롤러 검증 실패는 200 + {status:false} (silent-200 계약) — 호출부에서 확인
       if (!res.data.status) failure = getError(res.data);
     } catch {
@@ -389,7 +391,7 @@ export default function useTaskDetail(branchId, taskId) {
 
     let failure = null;
     try {
-      const res = await axios.patch(`/branches/${branchId}/tasks/${subtaskId}`, { status: nextStatus });
+      const res = await trackSave(`subtask:${subtaskId}`, axios.patch(`/branches/${branchId}/tasks/${subtaskId}`, { status: nextStatus }));
       if (!res.data.status) {
         // 컨트롤러 검증 실패는 200 + {status:false} (silent-200 계약) — 호출부에서 확인
         const err = getError(res.data);
@@ -489,24 +491,25 @@ export default function useTaskDetail(branchId, taskId) {
   // 라벨 생성 후 태스크에 할당
   const createLabel = async (labelName, color) => {
     if (!task || !labelName.trim()) return;
-    try {
+    const createAndAssign = async () => {
       const body = { label_name: labelName.trim() };
       if (color) body.color = color;
       const res = await axios.post(`/branches/${branchId}/labels`, body);
-      if (res.data.status) {
-        const newLabelId = res.data.label_id;
-        await fetchOptions();
-        const currentIds = (task.labels || []).map((l) => l.label_id);
-        const patchRes = await axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, {
-          label_ids: [...currentIds, newLabelId],
-        });
-        if (patchRes.data.status) {
-          // 생성 직후 다른 라벨을 빠르게 토글하는 경우를 대비해 toggleLabel/updateAssignees와 같은 seq 규약에 합류
-          // (여러 await 뒤의 늦은 claim이지만 owner.seq라 떠난 화면의 요청만 무효화한다)
-          const seq = ++owner.seq;
-          await fetchTask({ silent: true, seq });
-          emitTaskUpdated();
-        }
+      if (!res.data.status) return res;
+      await fetchOptions();
+      const currentIds = (task.labels || []).map((l) => l.label_id);
+      return axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, {
+        label_ids: [...currentIds, res.data.label_id],
+      });
+    };
+    try {
+      const patchRes = await trackSave('labels', createAndAssign());
+      if (patchRes.data.status) {
+        // 생성 직후 다른 라벨을 빠르게 토글하는 경우를 대비해 toggleLabel/updateAssignees와 같은 seq 규약에 합류
+        // (여러 await 뒤의 늦은 claim이지만 owner.seq라 떠난 화면의 요청만 무효화한다)
+        const seq = ++owner.seq;
+        await fetchTask({ silent: true, seq });
+        emitTaskUpdated();
       }
     } catch {}
   };

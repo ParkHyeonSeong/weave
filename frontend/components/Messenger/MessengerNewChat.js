@@ -6,12 +6,14 @@ import Avatar from '@/components/common/Avatar';
 import MessengerComposer from './MessengerComposer';
 import { showToast } from '@/components/Layout/Toast';
 import { buildSendMessage } from '@/library/messengerCompose';
+import { useUpdateBlocker } from '@/library/updateSafety';
 
 export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   const { t } = useTranslation();
   const [users, setUsers] = useState([]);
   const [selected, setSelected] = useState([]);
   const [search, setSearch] = useState('');
+  useUpdateBlocker('draft', selected.length > 0 || !!search);
 
   let myUserId = 0;
   try {
@@ -54,6 +56,10 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   // composer 전송: 방 생성 → 원본 첨부 업로드 → 첫 메시지 전송 → 방 오픈
   const handleComposerSubmit = async (payload) => {
     if (selected.length === 0) return false;
+    if (wsRef.current?.readyState !== WebSocket.OPEN) {
+      showToast(t('messenger.chatRoom.notConnected'), 'error');
+      return false;
+    }
     try {
       const memberIds = selected.map((u) => u.user_id);
       const isDm = memberIds.length === 1;
@@ -77,9 +83,11 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
         uploaded.push({ url: up.data.url, file_name: up.data.file_name, file_type: up.data.file_type, file_size: up.data.file_size });
       }
 
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify(buildSendMessage(roomId, payload, uploaded)));
+      if (wsRef.current?.readyState !== WebSocket.OPEN) {
+        showToast(t('messenger.chatRoom.notConnected'), 'error');
+        return false;
       }
+      wsRef.current.send(JSON.stringify(buildSendMessage(roomId, payload, uploaded)));
       onOpenRoom(roomId);
       return true;
     } catch {

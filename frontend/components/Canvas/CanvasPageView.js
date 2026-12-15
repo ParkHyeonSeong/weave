@@ -9,6 +9,8 @@ import ConfirmModal from '@/components/modal/ConfirmModal';
 import PageMoveModal from '@/components/modal/PageMoveModal';
 import useCollabProvider from '@/library/useCollabProvider';
 import useCollabEditBase from '@/library/useCollabEditBase';
+import { useUpdateBlocker } from '@/library/updateSafety';
+import useSaveBlocker from '@/hooks/useSaveBlocker';
 import CollabStatusBadge from '@/components/shared/CollabStatusBadge';
 import { collabStatusKey } from '@/library/collabDelivery';
 import { sanitizeHtml, sanitizeSvg } from '@/library/sanitize';
@@ -50,8 +52,12 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   const [user, setUser] = useState(null);
   // 'saved' | 'saving' | 'error' — HTML content REST 저장(5초 debounce)만 뜻한다. 연결·전달 상태는 따로 본다
   const [saveStatus, setSaveStatus] = useState('saved');
+  const [titleQueued, setTitleQueued] = useState(false);
+  const trackSave = useSaveBlocker(pageId);
+  useUpdateBlocker('editing', isEditing);
+  useUpdateBlocker('saving', titleQueued || saveStatus === 'saving');
   const titleTimerRef = useRef(null);
-  const htmlRef = useRef('');
+  const htmlRef = useRef(null); // Typst 원문을 전부 지운 ''도 저장해야 한다.
   const contentRef = useRef(null);
   const contentTimerRef = useRef(null);
   const contentSeqRef = useRef(0);  // 마지막 content 변경 번호 — 늦게 끝난 앞 저장이 상태를 덮지 않게
@@ -234,11 +240,14 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   const handleTitleChange = (e) => {
     const newTitle = e.target.value;
     setEditTitle(newTitle);
+    setTitleQueued(true);
     if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
     titleTimerRef.current = setTimeout(async () => {
+      setTitleQueued(false);
       if (newTitle && newTitle !== page?.title) {
         try {
-          await axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: newTitle });
+          const res = await trackSave('title', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: newTitle }));
+          if (!res.data.status) return;
           setPage((prev) => prev ? { ...prev, title: newTitle } : prev);
           window.dispatchEvent(new CustomEvent('canvas:page_updated'));
         } catch {}
@@ -255,8 +264,8 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
     if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
     contentTimerRef.current = setTimeout(async () => {
       try {
-        await axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: htmlRef.current, origin: 'editor' });
-        if (seq === contentSeqRef.current) setSaveStatus('saved');   // 그사이 새 변경이 있으면 그 저장이 정한다
+        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: htmlRef.current, origin: 'editor' }));
+        if (seq === contentSeqRef.current) setSaveStatus(res.data.status ? 'saved' : 'error');
       } catch {
         if (seq === contentSeqRef.current) setSaveStatus('error');
       }
@@ -278,11 +287,11 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
     // 남은 content 즉시 저장. 저장을 기다리는 사이 바뀐 내용은 한 번 더 저장한다(닫기 전 마지막 내용)
     let saved = null;
     let saveFailed = false;   // 마지막 저장 시도가 실패했나
-    for (let i = 0; i < 2 && htmlRef.current && htmlRef.current !== saved; i++) {
+    for (let i = 0; i < 2 && htmlRef.current !== null && htmlRef.current !== saved; i++) {
       saved = htmlRef.current;
       try {
-        await axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: saved, origin: 'editor' });
-        saveFailed = false;
+        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: saved, origin: 'editor' }));
+        saveFailed = !res.data.status;
       } catch {
         saveFailed = true;
       }
@@ -291,10 +300,11 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
     // 남은 title 즉시 저장
     if (titleTimerRef.current) {
       clearTimeout(titleTimerRef.current);
+      setTitleQueued(false);
       if (editTitle && editTitle !== page?.title) {
         try {
-          await axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: editTitle });
-          window.dispatchEvent(new CustomEvent('canvas:page_updated'));
+          const res = await trackSave('title', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: editTitle }));
+          if (res.data.status) window.dispatchEvent(new CustomEvent('canvas:page_updated'));
         } catch {}
       }
     }
@@ -310,10 +320,10 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
       contentSeqRef.current++;
       setSaveStatus(saveFailed ? 'error' : 'saved');
     }
-    htmlRef.current = '';
+    htmlRef.current = null;
     setIsEditing(false);
     fetchPage();
-  }, [canvasId, pageId, editTitle, page?.title, fetchPage, deliveryRef, t]);
+  }, [canvasId, pageId, editTitle, page?.title, fetchPage, deliveryRef, t, trackSave]);
 
   // 너비 모드 토글
   const toggleWideMode = async () => {
@@ -529,7 +539,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   if (!page) return null;
 
   return (
-    <div className={`CanvasPageView${page?.wide_mode ? ' CanvasPageView--wide' : ''}${page?.type === 'typst' && isEditing ? ' CanvasPageView--typst-editing' : ''}`}>
+    <div data-update-screen="page" className={`CanvasPageView${page?.wide_mode ? ' CanvasPageView--wide' : ''}${page?.type === 'typst' && isEditing ? ' CanvasPageView--typst-editing' : ''}`}>
       <div ref={stickyRef} className={`CanvasPageView__StickyHeader ${isScrolled ? 'CanvasPageView__StickyHeader--scrolled' : ''}`}>
       <div className="CanvasPageView__TopBar">
         {isEditing ? (

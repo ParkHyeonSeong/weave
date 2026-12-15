@@ -1,5 +1,6 @@
 import { Plugin } from '@tiptap/pm/state';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock } from '@/library/updateSafety';
 import { showToast } from '@/components/Layout/Toast';
 import { getErrorCode } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
@@ -74,6 +75,7 @@ async function uploadAndInsert(file, context, view, insertPos) {
   const formData = new FormData();
   formData.append('file', file);
 
+  const finish = beginUpdateBlock('upload');
   try {
     const res = await axios.post(url, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
@@ -92,5 +94,7 @@ async function uploadAndInsert(file, context, view, insertPos) {
     }
   } catch {
     showToast(uploadErrorMessage(), 'error');
+  } finally {
+    finish();
   }
 }

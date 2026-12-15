@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { X, Workflow, Globe, Lock, Check } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { beginUpdateBlock } from '@/library/updateSafety';
 import { useUiPrefs } from '@/library/UiPrefsContext';
 import EntityIcon from '@/components/common/EntityIcon';
 import { getError } from '@/library/errorCode';
@@ -58,6 +59,7 @@ export default function CreateTrack({ onClose, onCreated }) {
     if (!trackName.trim() || loading) return;
     setError('');
     setLoading(true);
+    const finish = beginUpdateBlock('saving');
     try {
       const res = await axios.post('/tracks', {
         track_name: trackName.trim(),
@@ -78,6 +80,7 @@ export default function CreateTrack({ onClose, onCreated }) {
     } catch (err) {
       setError(err?.response?.data?.detail?.[0]?.msg || t('modal.createTrack.createFailed'));
     } finally {
+      finish();
       setLoading(false);
     }
   };

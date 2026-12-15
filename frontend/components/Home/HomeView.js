@@ -5,6 +5,7 @@ import { DndContext, DragOverlay, useDraggable, useSensor, useSensors } from '@d
 import { GitBranch, FilePenLine, CalendarCheck, Workflow, CircleCheck, Star, Compass, History, ChartNoAxesCombined, MessageSquare, Plus, Minus, X, Check, MoveDiagonal2 } from 'lucide-react';
 import NavLink from '@/components/common/NavLink';
 import { useUiPrefs } from '@/library/UiPrefsContext';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { shouldInterceptNavClick } from '@/library/navLink';
 import { HOME_ITEMS, resolveHomeCanvas, projectHomeBase, checkHomePlacement, applyHomePlacement, addHomeItem, removeHomeItem } from '@/library/homeLayout';
@@ -70,6 +71,8 @@ export default function HomeView() {
   const [drag, setDrag] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  useUpdateBlocker('editing', editing || catalog);
+  useUpdateBlocker('failed', saveError);
   const [notice, setNotice] = useState('');
   const [toolbarHost, setToolbarHost] = useState(null);
   const [now, setNow] = useState(null);
@@ -109,10 +112,14 @@ export default function HomeView() {
   const update = async next => {
     if (!ready || next === canvas) return;
     const current = ++revision.current;
+    const finish = beginUpdateBlock('saving');
     setSaving(true); setSaveError(false); setNotice('');
     try { await setNamespaceChecked('home_canvas', next); }
     catch { if (revision.current === current) setSaveError(true); }
-    finally { if (revision.current === current) setSaving(false); }
+    finally {
+      finish();
+      if (revision.current === current) setSaving(false);
+    }
   };
   const onInvalid = reason => setNotice(t(`home.canvas.${reason === 'occupied' ? 'occupied' : 'outside'}`));
   const commitPlacement = (id, rect) => {
@@ -153,6 +160,7 @@ export default function HomeView() {
 
   return (
     <section className={`HomeCanvas${editing ? ' HomeCanvas--editing' : ''}`} aria-label={t('home.canvas.home')}
+      data-update-screen={ready && !invalid ? 'home' : undefined}
       onKeyDownCapture={event => { if (event.key === 'Escape' && !catalog) { if (resize.finish() || cancelDrag()) return; clearHold(); setEditing(false); editRef.current?.focus(); } }}>
       {toolbarHost ? createPortal(toolbar, toolbarHost) : <div className="HomeCanvas__Toolbar">{toolbar}</div>}
       <div className="HomeCanvas__Status" role={saveError || invalid ? 'alert' : 'status'}>

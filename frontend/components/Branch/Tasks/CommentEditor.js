@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { CodeXml } from 'lucide-react';
@@ -12,6 +12,7 @@ import RawMarkdownEditor from '@/components/common/RawMarkdownEditor';
 import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode, htmlForSave } from '@/library/rawMode';
 import { TASK_COMMENT_MAX_LENGTH } from '@/library/contentLimits';
+import { beginUpdateBlock, notifyUpdateSafety, registerUpdateBlocker } from '@/library/updateSafety';
 import { WEAVE_CORE_EXTENSION_OPTIONS } from '@/library/editorCoreOptions';
 
 /**
@@ -67,7 +68,9 @@ export default function CommentEditor({
     setSubmitting(true);
     setSubmitError(null);
     if (ed && !ed.isDestroyed) ed.setEditable(false);
+    const finishSave = beginUpdateBlock('saving');
     const finish = () => {
+      finishSave();
       submittingRef.current = false;
       // 성공 시 부모가 remount/close로 에디터를 unmount함 → destroyed면 no-op
       if (ed && !ed.isDestroyed) {
@@ -95,6 +98,7 @@ export default function CommentEditor({
     immediatelyRender: false,
     extensions,
     content: initialContent,
+    onUpdate: notifyUpdateSafety,
     autofocus: autoFocus,
     editorProps: {
       handleKeyDown(view, event) {
@@ -125,9 +129,16 @@ export default function CommentEditor({
   useEditorRefHydration(editor);
 
   const {
-    isRaw, rawText, session, warnings, parseError,
+    isRaw, isRawRef, rawText, session, warnings, parseError,
     handleRawChange, toggleRaw, parseCurrentRaw, isRawEmpty,
   } = useRawMode(editor, extensions, true, { autoEnter: rawAutoEnter, limit: TASK_COMMENT_MAX_LENGTH });
+
+  // 원문 입력은 React 렌더 없이 바뀐다. 제출 중에는 숨겨진 일반 편집기가 빈 상태로도 update를 보낸다.
+  const canCancel = !!onCancel;
+  useLayoutEffect(() => registerUpdateBlocker(() => {
+    const hasDraft = isRawRef.current ? !isRawEmpty() : editor && !editor.isDestroyed && !editor.isEmpty;
+    return canCancel || hasDraft ? { reason: 'comment' } : null;
+  }), [editor, isRawRef, isRawEmpty, canCancel]);
 
   // 현재 모드의 내용을 제출 — [등록] 버튼과 raw Cmd+Enter 공용.
   // 빈 내용·raw 파싱 실패 차단은 WYSIWYG 단축키(handleKeyDown)와 같은 시맨틱.
@@ -170,7 +181,7 @@ export default function CommentEditor({
           <RawMarkdownEditor
             key={session}
             value={rawText}
-            onChange={handleRawChange}
+            onChange={(...args) => { handleRawChange(...args); notifyUpdateSafety(); }}
             placeholder={t('branchTasks.rawEditor.markdownPlaceholder', { placeholder: resolvedPlaceholder })}
             hiddenRef={richRef}
           />

@@ -6,6 +6,8 @@ import { Pencil, X, Wifi, WifiOff, Loader, Copy } from 'lucide-react';
 import { axios } from '@/library/_axios';
 import useCollabProvider from '@/library/useCollabProvider';
 import useCollabEditBase from '@/library/useCollabEditBase';
+import { useUpdateBlocker } from '@/library/updateSafety';
+import useSaveBlocker from '@/hooks/useSaveBlocker';
 import CollabStatusBadge from '@/components/shared/CollabStatusBadge';
 import { collabStatusKey } from '@/library/collabDelivery';
 import { sanitizeHtml } from '@/library/sanitize';
@@ -42,7 +44,10 @@ export default function CanvasOverview() {
   const [user, setUser] = useState(null);
   // 'saved' | 'saving' | 'error' — HTML content REST 저장(5초 debounce)만 뜻한다. 연결·전달 상태는 따로 본다
   const [saveStatus, setSaveStatus] = useState('saved');
-  const htmlRef = useRef('');
+  const trackSave = useSaveBlocker(canvasId);
+  useUpdateBlocker('editing', isEditing);
+  useUpdateBlocker('saving', saveStatus === 'saving');
+  const htmlRef = useRef(null);
   const contentTimerRef = useRef(null);
   const contentSeqRef = useRef(0);  // 마지막 content 변경 번호 — 늦게 끝난 앞 저장이 상태를 덮지 않게
   const contentRef = useRef(null);
@@ -177,11 +182,11 @@ export default function CanvasOverview() {
       if (!overview) return;
       try {
         // origin: 'editor' — 편집기 저장 표지(CanvasPageView.handleHtmlChange와 같다)
-        await axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
+        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
           content: htmlRef.current,
           origin: 'editor',
-        });
-        if (seq === contentSeqRef.current) setSaveStatus('saved');
+        }));
+        if (seq === contentSeqRef.current) setSaveStatus(res.data.status ? 'saved' : 'error');
       } catch {
         if (seq === contentSeqRef.current) setSaveStatus('error');
       }
@@ -202,14 +207,14 @@ export default function CanvasOverview() {
     }
     let saved = null;
     let saveFailed = false;   // 마지막 저장 시도가 실패했나
-    for (let i = 0; i < 2 && htmlRef.current && htmlRef.current !== saved; i++) {
+    for (let i = 0; i < 2 && htmlRef.current !== null && htmlRef.current !== saved; i++) {
       saved = htmlRef.current;
       try {
-        await axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
+        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
           content: saved,
           origin: 'editor',
-        });
-        saveFailed = false;
+        }));
+        saveFailed = !res.data.status;
       } catch {
         saveFailed = true;
       }
@@ -222,7 +227,7 @@ export default function CanvasOverview() {
       contentSeqRef.current++;
       setSaveStatus(saveFailed ? 'error' : 'saved');
     }
-    htmlRef.current = '';
+    htmlRef.current = null;
     setIsEditing(false);
     fetchOverview();
   };
@@ -236,7 +241,7 @@ export default function CanvasOverview() {
   if (!canvas) return null;
 
   return (
-    <div className="CanvasOverview">
+    <div className="CanvasOverview" data-update-screen={overview ? 'canvas' : undefined}>
       <div className="CanvasOverview__Header">
         <div className="CanvasOverview__TitleRow">
           <span ref={iconRef} style={{ display: 'inline-flex' }}>
