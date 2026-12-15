@@ -66,4 +66,13 @@ trap 'fail "interrupted"' INT TERM
 $PROD_COMPOSE build backend || fail "backend image build failed"
 # 프론트 베이스만 빌드마다 새로 받는다(--pull): 정확한 버전 태그도 Alpine 보안 갱신으로 같은 태그가 다시 올라온다.
 $PROD_COMPOSE build --pull frontend || fail "frontend image build failed"
-"$ROOT/scripts/prod-smoke.sh" "$backend_tag" || fail "backend smoke test failed"
+# 현재 서비스가 아닌 배포 후보 이미지 안에서, 실제 실행할 빌드와 외부에 제공할 버전을 대조한다.
+frontend_schema="$(docker run --rm --network none "$frontend_tag" node -e '
+  const { readFileSync } = require("node:fs");
+  const buildId = readFileSync(".next/BUILD_ID", "utf8").trim();
+  const version = JSON.parse(readFileSync("public/version.json", "utf8"));
+  const schema = version.scrumSchemaVersion;
+  if (!buildId || buildId !== version.buildId || !Number.isSafeInteger(schema) || schema < 1) process.exit(1);
+  console.log(schema);
+')" || fail "frontend version metadata missing or invalid"
+"$ROOT/scripts/prod-smoke.sh" "$backend_tag" "$frontend_schema" || fail "backend smoke test failed"

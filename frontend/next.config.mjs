@@ -19,6 +19,14 @@ const nextConfig = {
     config.resolve.alias.wbg = false;
     return config;
   },
+  async headers() {
+    return [
+      {
+        source: '/version.json',
+        headers: [{ key: 'Cache-Control', value: 'no-store' }],
+      },
+    ];
+  },
   async redirects() {
     return [
       {

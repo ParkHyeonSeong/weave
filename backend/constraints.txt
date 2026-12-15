@@ -6,7 +6,7 @@
 #   3) docker run --rm --entrypoint pip weave-backend:deps freeze --exclude weave-backend | LC_ALL=C sort >> backend/constraints.txt
 #   4) git diff backend/constraints.txt 로 바뀐 버전을 검토하고 승인받는다
 #   5) docker compose build --no-cache backend && docker compose up -d backend && make test-backend
-#      && scripts/prod-smoke.sh weave-backend  — 같은 이미지 ID로 둘 다 통과해야 한다
+#      && scripts/prod-smoke.sh weave-backend "$(node -p 'require("./frontend/library/scrumSchema.json").scrumSchemaVersion')"  — 같은 이미지 ID로 둘 다 통과해야 한다
 #   6) 목록 해시(grep -v '^#' backend/constraints.txt | LC_ALL=C sort | shasum -a 256)·이미지 ID·결과를 커밋 본문에 남긴다
 Deprecated==3.0.0
 Mako==1.4.3

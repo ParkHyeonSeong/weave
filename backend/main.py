@@ -15,6 +15,7 @@ from core.errors import error_response, ErrorCode
 from library import validator
 from library.origins import cors_allow_origins, ALLOWED_ORIGIN_REGEX
 from library.rate_limiter import limiter
+from library.scrum_cells import SCRUM_SCHEMA_VERSION
 from library.ws_collab_manager import collab_manager, scrum_week_collab_manager, scrum_retro_collab_manager
 from routers import auth as auth_router
 from routers import setup as setup_router
@@ -301,7 +302,7 @@ app.include_router(uploads_router.router, prefix="/api/uploads", tags=["uploads"
 # -- Health ----------------------------------------------------------------
 @app.get("/api/health", summary="API Health Check")
 def api_health():
-    return {"status": "ok", "service": "weave-api"}
+    return {"status": "ok", "service": "weave-api", "scrumSchemaVersion": SCRUM_SCHEMA_VERSION}
 
 
 # -- Exception handlers ----------------------------------------------------

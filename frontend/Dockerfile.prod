@@ -16,7 +16,7 @@ COPY . .
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 
-RUN npm run build
+RUN npm run build && node scripts/write-version.mjs
 
 # -- Stage 3: Production --
 FROM node:24.22.1-alpine

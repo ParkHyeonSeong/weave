@@ -2,6 +2,9 @@ import re
 
 from pycrdt import Doc, XmlElement, XmlFragment, XmlText
 
+# 스크럼 저장 형식의 양방향 호환이 깨질 때 frontend/library/scrumSchema.json과 함께 올린다.
+SCRUM_SCHEMA_VERSION = 1
+
 # 프론트엔드 scrumCellContent.js의 CHIP_NODE_NAMES와 같은 기준으로 작성 여부를 판정한다.
 _CHIP_RE = re.compile(r'<\s*(taskRef|docRef|issueRef|mention)\b', re.I)
 _TAG_RE = re.compile(r'<[^>]*>')

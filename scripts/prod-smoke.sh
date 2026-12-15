@@ -1,12 +1,13 @@
 #!/bin/sh
 # 운영 백엔드 이미지를 배포 전에 일회용 Postgres로 띄워 시작 절차 전체를 확인한다:
-# entrypoint의 마이그레이션 → 앱 시작 → healthcheck → 앱의 DB 경로(/api/setup/status).
+# entrypoint의 마이그레이션 → 앱 시작 → healthcheck → 프론트 호환성 → 앱의 DB 경로(/api/setup/status).
 # docker-compose.prod.yml의 db·backend 정의를 그대로 쓰되 프로젝트·컨테이너·볼륨·네트워크 이름을 따로 둬서
 # 실행 중인 운영 스택과 데이터에는 닿지 않는다. 끝나면 일회용 DB와 볼륨을 지운다.
-# 사용: scripts/prod-smoke.sh <backend 이미지>
+# 사용: scripts/prod-smoke.sh <backend 이미지> <프론트 스크럼 형식 번호>
 set -eu
 
-IMAGE="${1:?usage: scripts/prod-smoke.sh <backend image>}"
+IMAGE="${1:?usage: scripts/prod-smoke.sh <backend image> <frontend schema version>}"
+FRONTEND_SCHEMA="${2:?frontend schema version is required}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BACKEND=weave-smoke-backend
 ENV_FILE="$(mktemp)"
@@ -53,6 +54,17 @@ while :; do
   [ "$i" -le 90 ] || fail "backend not healthy after 90s ($state)"
   sleep 1
 done
+
+backend_schema="$(docker exec "$BACKEND" python -c '
+import json, urllib.request
+with urllib.request.urlopen("http://localhost:8000/api/health", timeout=5) as response:
+    schema = json.load(response)["scrumSchemaVersion"]
+    if type(schema) is not int or schema < 1:
+        raise ValueError("invalid Scrum schema version")
+    print(schema)
+')" || fail "/api/health did not provide a valid Scrum schema version"
+[ "$backend_schema" = "$FRONTEND_SCHEMA" ] \
+  || fail "/api/health Scrum schema mismatch (frontend=$FRONTEND_SCHEMA backend=$backend_schema)"
 
 docker exec "$BACKEND" curl -fsS http://localhost:8000/api/setup/status | grep -q '"initialized":false' \
   || fail "/api/setup/status did not answer from the database"
