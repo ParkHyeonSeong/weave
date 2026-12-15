@@ -136,7 +136,11 @@ To link pull requests to tasks, create a GitHub App as described in README → [
 
 Signed-in tabs check for a new build every 60 seconds while visible, when users return and when connections recover. Supported screens reopen at the same URL after checking edits and saves. Users must submit or cancel their own comment and message drafts. If prompted to refresh manually, save first.
 
-**When the Scrum schema changes**, older tabs stop collaborating. If delivery is unconfirmed, copy any work you need from the weekly board and retrospective before reopening, then paste only what is missing. Delivery confirms that the server's collaborative document received the edits. Database persistence happens separately.
+**Scrum** waits for confirmation that your latest edits to the weekly board and retrospective reached the database before reopening automatically. If confirmation fails, keep the window open and retry after reconnecting. A schema change stops collaboration in older tabs. If any saves are unconfirmed, copy the work you need before reopening, then paste only what is missing. Edits held only in server memory may be lost on forced shutdown.
+
+**Messenger** reuses the same request ID when you retry an unchanged draft in the new version. Editing the draft or reopening the window starts a new message, so check the conversation first. Older tabs do not gain duplicate protection or the Scrum database check until reopened. New tabs hold messages while connected to servers that have not confirmed support.
+
+**Migration 066** adds retry columns and indexes while retaining existing rooms and messages. Back up the database first and allow for write delays during index creation. Avoid rolling back the backend image alone. Prefer a corrected image that retains revision 066. If rollback to 065 is necessary, stop writes, back up the database, run `alembic downgrade 065` using an image containing 066, then start the older image. Downgrading removes retry IDs, so check the conversation before resending unconfirmed messages.
 
 **Developers** should increment both `scrumSchemaVersion` in `frontend/library/scrumSchema.json` and `SCRUM_SCHEMA_VERSION` in `backend/library/scrum_cells.py` only when old and new editors can no longer safely read and save the same document. Changing the number does not convert data. If documents have been saved in the new format, verify compatibility and recovery steps before rolling back any images.
 
