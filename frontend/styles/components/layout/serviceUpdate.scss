@@ -109,7 +109,7 @@ body:has(.Layout__Body > .Messenger) .ServiceUpdate--banner {
   }
 }
 
-body:has(.ServiceUpdate--banner) .Toast__Container { bottom: auto; top: 60px; }
+body:has(.ServiceUpdate--banner:not(.is-raised)) .Toast__Container { bottom: auto; top: 60px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .ServiceUpdate--banner.is-running { animation: updateBannerHop 4s .3s infinite; }

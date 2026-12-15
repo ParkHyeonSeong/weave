@@ -2,6 +2,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { compile } from 'sass';
 import { beginUpdateBlock } from './updateSafety';
 import { saveUpdateResume } from './updateResume';
 import ServiceUpdate from '@/components/Layout/ServiceUpdate';
@@ -177,14 +178,67 @@ it('offers retry after an unconfirmed edit and resumes automatically when confir
   expect(reload).toHaveBeenCalledOnce();
 });
 
-it('leaves the modal if the page never navigates', async () => {
+it('stops a stalled navigation before unlocking, retaining only the loop guard', async () => {
+  const stop = vi.spyOn(window, 'stop').mockImplementation(() => {
+    expect(document.querySelector('dialog')).toBeTruthy();
+  });
   render();
   await tick(4600);
   expect(reload).toHaveBeenCalledOnce();
   await tick(15000);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem('weave:update-resume')).toBeNull();
+  expect(sessionStorage.getItem('weave:update-attempt')).toBeTruthy();
   expect(document.querySelector('dialog')).toBeNull();
   expect(document.querySelector('.ServiceUpdate button')).toBeTruthy();
   expect(reload).toHaveBeenCalledOnce();
+});
+
+it.each(['poll', 'hidden'])('cancels a pending reload on %s without stopping future navigation', async change => {
+  const stop = vi.spyOn(window, 'stop').mockImplementation(() => {});
+  render();
+  await tick(4600);
+  expect(reload).toHaveBeenCalledOnce();
+  if (change === 'poll') {
+    env.result = { status: 'waiting' };
+    render();
+  } else {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+  }
+  expect(stop).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem('weave:update-resume')).toBeNull();
+  await tick(15000);
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('preserves the resume mark after pagehide for the newly loaded document', async () => {
+  const stop = vi.spyOn(window, 'stop').mockImplementation(() => {});
+  render();
+  await tick(4600);
+  fire('pagehide');
+  await tick(15000);
+  expect(stop).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem('weave:update-resume')).toBeTruthy();
+});
+
+it('keeps toasts on the opposite edge when moving the update banner', async () => {
+  const style = document.body.appendChild(document.createElement('style'));
+  style.textContent = ['toast', 'serviceUpdate'].map(name =>
+    compile(`${__dirname}/../styles/components/layout/${name}.scss`).css
+  ).join('\n');
+  const toast = document.body.appendChild(document.createElement('div'));
+  toast.className = 'Toast__Container';
+  const bottom = getComputedStyle(toast).bottom;
+  const release = beginUpdateBlock('draft');
+  try {
+    render();
+    expect(getComputedStyle(toast).bottom).toBe(bottom);
+    act(() => document.querySelector('.ServiceUpdate__Move').click());
+    expect(getComputedStyle(toast).bottom).toBe('auto');
+  } finally {
+    act(() => release());
+  }
 });
 
 it('shows success only after landing on the expected build and mounting the screen, once', async () => {

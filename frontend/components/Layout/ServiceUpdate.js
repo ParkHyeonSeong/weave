@@ -5,7 +5,7 @@ import { showToast } from './Toast';
 import useServiceUpdate from '@/hooks/useServiceUpdate';
 import useUpdateTransition, { SCRUM, sessionUser, screenReady, currentBlocker } from '@/hooks/useUpdateTransition';
 import { readTabVersion } from '@/library/updateVersion';
-import { clearUpdateResume, readUpdateResume } from '@/library/updateResume';
+import { completeUpdateResume, readUpdateResume } from '@/library/updateResume';
 import { blockScrum, unblockScrum, useScrumBlocked } from '@/library/scrumUpdate';
 
 const reloadPage = () => window.location.reload();
@@ -90,7 +90,7 @@ export default function ServiceUpdate({ enabled, router, reload = reloadPage }) 
       if (mark && !screenReady(router)) return;
       clearInterval(timer);
       if (!mark || mark.userId !== userId) return;
-      clearUpdateResume();
+      completeUpdateResume(mark);
       showToast(t('serviceUpdate.done'));
     }, 200);
     return () => clearInterval(timer);

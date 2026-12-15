@@ -43,7 +43,7 @@ export function readUpdateResume(buildId, userId, boardId) {
   return mark;
 }
 
-// 위치 표식이 만료돼도 같은 빌드로 무한 재시도하면 안 된다. 다른 빌드에는 1분만 적용한다.
+// 전환에 실패하면 위치 표식이 만료돼도 같은 빌드로 무한 재시도하지 않는다.
 export function reloadSuppressed(target, userId) {
   const attempt = readRecent(LAST_ATTEMPT, userId, Infinity);
   return attempt?.to === target || (attempt != null && Date.now() - attempt.at < 60000);
@@ -51,6 +51,12 @@ export function reloadSuppressed(target, userId) {
 
 export function clearUpdateResume() {
   try { sessionStorage.removeItem(RESUME); } catch {}
+}
+
+export function completeUpdateResume({ at, userId }) {
+  clearUpdateResume();
+  // 성공한 빌드로 나중에 롤백할 수 있으므로 연속 전환을 막는 시각만 남긴다.
+  try { sessionStorage.setItem(LAST_ATTEMPT, JSON.stringify({ at, userId })); } catch {}
 }
 
 export function clearUpdateSession() {

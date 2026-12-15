@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getUpdateBlockers } from '@/library/updateSafety';
-import { reloadSuppressed, saveUpdateResume } from '@/library/updateResume';
+import { clearUpdateResume, reloadSuppressed, saveUpdateResume } from '@/library/updateResume';
 import { getScrumPosition } from '@/library/scrumPosition';
 import {
   allowScrumReloadOnce, confirmScrumForUpdate, hasUnconfirmedScrum, isScrumBlocked,
@@ -87,7 +87,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
   const request = useRef(null);
   const { pathname, asPath } = router;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!target || !userId) {
       setNotice(null);
       return;
@@ -105,6 +105,21 @@ export default function useUpdateTransition({ router, userId, current, target, r
     function active() {
       return live && document.visibilityState === 'visible' && document.hasFocus()
         && sessionUser() === userId && location.href === url && !activity.current.routing;
+    }
+    function finishNavigation() {
+      clearTimeout(navigationTimeout);
+      navigationTimeout = null;
+      window.removeEventListener('pagehide', finishNavigation);
+    }
+    function cancelNavigation() {
+      if (navigationTimeout == null) return;
+      finishNavigation();
+      // 늦게 도착한 새 문서가 다시 쓰기 시작한 초안을 덮지 않도록 잠금을 풀기 전에 중단한다.
+      window.stop();
+      clearUpdateResume();
+      busy = false;
+      manual = true;
+      present('retry');
     }
     async function attempt(explicit = false, copied = false) {
       if (busy || !active()) return;
@@ -143,16 +158,16 @@ export default function useUpdateTransition({ router, userId, current, target, r
           manual = true;
           return;
         }
+        navigationTimeout = setTimeout(cancelNavigation, 10000);
+        window.addEventListener('pagehide', finishNavigation);
         if (copied) allowScrumReloadOnce();
         reload();
         leaving = true;
-        // 브라우저가 이동을 취소한 경우에도 현재 문서를 계속 쓸 수 있어야 한다.
-        navigationTimeout = setTimeout(() => {
-          busy = false;
-          manual = true;
-          present('retry');
-        }, 10000);
       } catch {
+        if (navigationTimeout != null) {
+          finishNavigation();
+          clearUpdateResume();
+        }
         manual = true;
       } finally {
         if (live && !leaving) {
@@ -163,7 +178,10 @@ export default function useUpdateTransition({ router, userId, current, target, r
     }
     function visibility() {
       if (document.visibilityState === 'visible') shownAt = Date.now();
-      else activity.current.serial++;
+      else {
+        activity.current.serial++;
+        cancelNavigation();
+      }
     }
     request.current = copied => attempt(true, copied);
     document.addEventListener('visibilitychange', visibility);
@@ -176,7 +194,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
       live = false;
       request.current = null;
       clearInterval(timer);
-      clearTimeout(navigationTimeout);
+      cancelNavigation();
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('weave:update-safety', attemptSafety);
     };
