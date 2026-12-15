@@ -132,6 +132,14 @@ To link pull requests to tasks, create a GitHub App as described in README → [
 
 ## Updating
 
+**On the first rollout**, tabs already open cannot detect new builds. Ask users to save their work and reopen each tab and installed app window once after deployment. For subsequent updates, run `make prod-deploy` as usual. The build ID is generated automatically. Before switching images, the check compares the Scrum schema reported by the frontend at `/version.json` with the backend at `/api/health`.
+
+Signed-in tabs check for a new build every 60 seconds while visible, when users return and when connections recover. Supported screens reopen at the same URL after checking edits and saves. Users must submit or cancel their own comment and message drafts. If prompted to refresh manually, save first.
+
+**When the Scrum schema changes**, older tabs stop collaborating. If delivery is unconfirmed, copy any work you need from the weekly board and retrospective before reopening, then paste only what is missing. Delivery confirms that the server's collaborative document received the edits. Database persistence happens separately.
+
+**Developers** should increment both `scrumSchemaVersion` in `frontend/library/scrumSchema.json` and `SCRUM_SCHEMA_VERSION` in `backend/library/scrum_cells.py` only when old and new editors can no longer safely read and save the same document. Changing the number does not convert data. If documents have been saved in the new format, verify compatibility and recovery steps before rolling back any images.
+
 > **Frontend commit `f9779623` introduced Scrum issue chips.** Opening the same cell in a version without this change can remove new issue chips from everyone's view and the saved document, even in a read-only summary. Before upgrading from such a version, ask all Scrum users to wait for any unconfirmed-edit notice to clear, then close all Scrum tabs and installed app (PWA) windows on every device.
 >
 > After updating, have everyone reopen Scrum in the new version before using `/i` or pasting issue URLs or chips. Open the same Scrum cell in two browsers, insert an issue chip in one, and check that it appears in both and remains after reopening.
