@@ -26,6 +26,13 @@ async def find_by_room(room_id: int, db: AsyncSession):
     return [dict(row._mapping) for row in rows]
 
 
+async def find_ids_by_room(room_id: int, db: AsyncSession) -> list[int]:
+    result = await db.execute(text("""
+        SELECT user_id FROM chat_room_member WHERE room_id = :room_id
+    """), {'room_id': room_id})
+    return list(result.scalars())
+
+
 async def is_member(room_id: int, user_id: int, db: AsyncSession) -> bool:
     """사용자가 해당 방의 멤버인지 확인"""
     result = await db.execute(text("""

@@ -65,7 +65,7 @@ async def test_chat_mention_push_opens_the_room_but_the_row_link_stays_empty(db_
     target = await _make_user(db_session, 'chat-push-target@test.local', 'chat-push-target')
     room_id = await _room_with(db_session, actor, target)
 
-    # routers/ws_chat.py가 채팅 @멘션을 보내는 호출 그대로(link=None, entity=chat_room)
+    # 공통 알림 경로에서도 채팅 멘션은 행의 link 없이 해당 방을 연다.
     await notification_service.notify_bulk(
         [target], 'chat_mention', actor, 'chatMention', None, 'chat_room', room_id,
         db_session, actor='chat-push-actor')

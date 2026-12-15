@@ -1,10 +1,13 @@
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import db_engine
+from core.model import chat_member as member_model
 from core.model import notification as noti_model
 from core.model import user as user_model
 from core.model import push_subscription as push_sub_model
@@ -16,12 +19,23 @@ from config import VAPID_PRIVATE_KEY, VAPID_SUBJECT
 logger = logging.getLogger(__name__)
 
 
-async def _send_web_push(user_id: int, title: str, link: str, db: AsyncSession):
+@asynccontextmanager
+async def _push_session(db: AsyncSession | None):
+    # 채팅은 커밋 후 별도 작업에서 보낸다. 외부 응답을 기다리는 동안 DB 연결을 점유하지 않는다.
+    if db is None:
+        async with db_engine.transactional_session() as session:
+            yield session
+    else:
+        yield db
+
+
+async def _send_web_push(user_id: int, title: str, link: str, db: AsyncSession | None):
     """WebSocket 연결이 없는 사용자에게 Web Push 전송"""
     if not VAPID_PRIVATE_KEY:
         return
 
-    subscriptions = await push_sub_model.find_by_user(user_id, db)
+    async with _push_session(db) as session:
+        subscriptions = await push_sub_model.find_by_user(user_id, session)
     if not subscriptions:
         return
 
@@ -49,7 +63,8 @@ async def _send_web_push(user_id: int, title: str, link: str, db: AsyncSession):
         except WebPushException as e:
             if e.response and e.response.status_code in (404, 410):
                 # 구독 만료 -> 삭제
-                await push_sub_model.delete_by_endpoint(sub['endpoint'], db)
+                async with _push_session(db) as session:
+                    await push_sub_model.delete_by_endpoint(sub['endpoint'], session)
             else:
                 logger.warning(f"Web Push failed: {e}")
         except Exception as e:
@@ -71,10 +86,10 @@ async def recipient_locale(user_id: int, db: AsyncSession) -> str:
     return messages.normalize_locale(region['locale'] if region else None)
 
 
-async def notify(user_id: int, ntype: str, actor_id: int, message_key: str,
-                 link: str, entity_type: str, entity_id: int, db: AsyncSession,
-                 **params):
-    """DB 저장 + WebSocket 실시간 푸시 (본인에게는 알림하지 않음).
+async def store_notification(user_id: int, ntype: str, actor_id: int, message_key: str,
+                             link: str | None, entity_type: str, entity_id: int, db: AsyncSession,
+                             **params) -> dict | None:
+    """알림을 저장하고 전달할 이벤트를 반환한다. 본인은 제외한다.
 
     문구는 **수신자 언어**로 렌더한다(title). 동시에 payload에 {key, params}를 남겨,
     사용자가 나중에 언어를 바꾸면 프런트가 같은 키로 다시 렌더할 수 있게 한다 —
@@ -102,7 +117,7 @@ async def notify(user_id: int, ntype: str, actor_id: int, message_key: str,
             actor_avatar_url = actor.get('avatar_url')
             actor_avatar_color = actor.get('avatar_color')
 
-    await manager.send_to_user(user_id, {
+    return {
         'type': 'notification',
         'notification': {
             'notification_id': noti_id,
@@ -120,15 +135,28 @@ async def notify(user_id: int, ntype: str, actor_id: int, message_key: str,
             'created_at': str(datetime.now(timezone.utc)),
         },
         'unread_count': unread,
-    })
+    }
 
-    # WebSocket 연결 없음 -> Web Push 전송 (채팅방 알림은 행 link가 없어도 push는 그 방을 연다)
+
+async def push_notification_to_offline(user_id: int, notification: dict, db: AsyncSession | None):
     if user_id not in manager.active_connections:
-        push_link = link or (chat_push_url(entity_id) if entity_type == 'chat_room' else None)
+        push_link = notification['link']
+        if not push_link and notification['entity_type'] == 'chat_room':
+            push_link = chat_push_url(notification['entity_id'])
         try:
-            await _send_web_push(user_id, title, push_link, db)
+            await _send_web_push(user_id, notification['title'], push_link, db)
         except Exception as e:
             logger.warning(f"Web Push fallback failed: {e}")
+
+
+async def notify(user_id: int, ntype: str, actor_id: int, message_key: str,
+                 link: str, entity_type: str, entity_id: int, db: AsyncSession,
+                 **params):
+    event = await store_notification(user_id, ntype, actor_id, message_key, link,
+                                     entity_type, entity_id, db, **params)
+    if event:
+        await manager.send_to_user(user_id, event)
+        await push_notification_to_offline(user_id, event['notification'], db)
 
 
 async def notify_bulk(user_ids: list[int], ntype: str, actor_id: int, message_key: str,
@@ -160,20 +188,18 @@ def chat_fallback_key(*, task_ref=None, doc_ref=None, issue_ref=None, attachment
 
 
 async def push_chat_to_offline(room_id: int, sender_id: int, sender_name: str,
-                               content: str, db: AsyncSession,
-                               task_ref=None, doc_ref=None, issue_ref=None, attachments=None):
+                               content: str, db: AsyncSession | None,
+                               task_ref=None, doc_ref=None, issue_ref=None, attachments=None,
+                               member_ids: list[int] | None = None):
     """오프라인 채팅방 멤버에게 Web Push 전송 (DB 알림 저장 없이 push만).
 
     본문이 있으면 **사용자가 입력한 내용 그대로** 보낸다(번역·변형 금지).
     본문이 없을 때만 수신자 언어의 폴백 문구를 쓴다 — 예전엔 영어 한 문장으로 굳어 있어
     한국어 사용자가 첨부·참조만 받으면 영어 push를 봤다.
     """
-    from sqlalchemy import text
-
-    result = await db.execute(text("""
-        SELECT user_id FROM chat_room_member WHERE room_id = :room_id
-    """), {'room_id': room_id})
-    member_ids = [row[0] for row in result.fetchall()]
+    if member_ids is None:
+        async with _push_session(db) as session:
+            member_ids = await member_model.find_ids_by_room(room_id, session)
 
     fallback_key = None if content else chat_fallback_key(
         task_ref=task_ref, doc_ref=doc_ref, issue_ref=issue_ref, attachments=attachments)
@@ -187,7 +213,8 @@ async def push_chat_to_offline(room_id: int, sender_id: int, sender_name: str,
                 if fallback_key is None:
                     body = f'{sender_name}: {content}'
                 else:
-                    locale = await recipient_locale(uid, db)
+                    async with _push_session(db) as session:
+                        locale = await recipient_locale(uid, session)
                     body = f'{sender_name}: {messages.render(locale, fallback_key)}'
                 await _send_web_push(uid, body, chat_push_url(room_id), db)
             except Exception as e:
