@@ -1,4 +1,4 @@
-"""스크럼 셀 REST 쓰기와 협업 방 입장의 순서를 실제 Postgres 행 락으로 확인한다.
+"""스크럼 셀 REST 쓰기, 협업 방 입장 및 저장 응답 순서를 실제 Postgres로 확인한다.
 
 test_collab_manager.py의 TxStore는 행 락을 흉내 내지 않는다. 여기서는 실제 컨트롤러·모델·세션으로 서로
 다른 연결이 각자 커밋하는 상황을 만든다. 그래서 rollback 격리 fixture(db_session) 대신 테스트 DB에 커밋하고
@@ -7,17 +7,23 @@ test_collab_manager.py의 TxStore는 행 락을 흉내 내지 않는다. 여기�
 import asyncio
 import contextlib
 import uuid
+from datetime import date
 from types import SimpleNamespace
 
+import pytest
 import pytest_asyncio
+from fastapi import WebSocket
+from pycrdt import Doc, XmlElement, XmlFragment
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from core.controller import scrum_board as board_ctrl
 from core.controller import scrum_week as week_ctrl
+from core.model import scrum_retro, scrum_week
 from library import ws_collab_manager as cm
-from library.scrum_cells import read_cells
+from library.scrum_cells import read_cells, write_cell_into_doc
+from routers import ws_scrum, ws_scrum_retro
 from routers.schema import scrum_board as board_schema
 from routers.schema.scrum_cell import WeekCellWrite
 
@@ -44,7 +50,7 @@ async def committed_board(migrated_test_db, monkeypatch):
             await s.commit()
 
     monkeypatch.setattr(cm.db, "transactional_session", test_tx)
-    mgr = cm.CollabManager(cm.ScrumWeekStore())
+    mgr = cm.CollabManager(cm.ScrumWeekStore(), scrum=True)
     monkeypatch.setattr(week_ctrl, "scrum_week_collab_manager", mgr)
     tag = uuid.uuid4().hex[:8]
     async with Session() as s:
@@ -121,3 +127,118 @@ async def test_room_join_waits_for_uncommitted_rest_write(committed_board):
         if joining is not None:
             await asyncio.gather(joining, return_exceptions=True)
         await b.mgr.leave(week_id, b.uid, ws)
+
+
+async def _seed_scrum_document(b, kind):
+    async with b.Session() as s:
+        if kind == "week":
+            mgr = b.mgr
+            room_id = (await scrum_week.get_or_create(b.bid, 2031, 8, s))["week_id"]
+            keys = [f"{b.uid}:0:plan", f"{b.uid}:1:plan"]
+        else:
+            mgr = cm.CollabManager(cm.ScrumRetroStore(), scrum=True)
+            retro = await scrum_retro.get_or_create_current(b.bid, "weekly", 1, 4, date(2031, 2, 17), s)
+            room_id = retro["retro_id"]
+            keys = [f"{b.uid}:keep", f"{b.uid}:try"]
+        client = Doc()
+        write_cell_into_doc(client, keys[1], "지울 글")
+        await mgr.store.save_yjs_state(room_id, client.get_update(), s)
+        await s.commit()
+        return mgr, room_id, keys, client
+
+
+@pytest.mark.parametrize("kind", ["week", "retro"])
+@pytest.mark.parametrize("failure", ["update", "zero_rows", "commit"])
+async def test_scrum_failed_last_leave_keeps_dirty_room(committed_board, monkeypatch, kind, failure):
+    b = committed_board
+    mgr, room_id, keys, client = await _seed_scrum_document(b, kind)
+    ws, next_ws = _WS(), _WS()
+    room = await _request(b.Session, lambda s: mgr.join(room_id, b.uid, ws, s))
+    write_cell_into_doc(client, keys[0], "마지막 글")
+    write_cell_into_doc(client, keys[1], "")
+    await mgr.handle_message(room_id, ws, cm._encode_update(client))
+    save = mgr.store.save_yjs_state
+
+    async def fail_update(rid, state, session):
+        if failure == "zero_rows":
+            return await save(-rid, state, session)
+        raise RuntimeError("UPDATE failed")
+
+    async def fail_commit(session):
+        raise RuntimeError("COMMIT failed")
+
+    try:
+        with monkeypatch.context() as fault:
+            if failure == "commit":
+                fault.setattr(AsyncSession, "commit", fail_commit)
+            else:
+                fault.setattr(mgr.store, "save_yjs_state", fail_update)
+            await mgr.leave(room_id, b.uid, ws)
+
+        assert mgr.rooms.get(room_id) is room and room.dirty
+        async with b.Session() as s:
+            original = await mgr.store.get_yjs_state(room_id, s)
+            assert read_cells(original, keys) == {keys[0]: "", keys[1]: "지울 글"}
+        reopened = await _request(b.Session, lambda s: mgr.join(room_id, b.uid, next_ws, s))
+        expected = {keys[0]: "마지막 글", keys[1]: ""}
+        assert read_cells(reopened.doc.get_update(), keys) == expected
+        await mgr.leave(room_id, b.uid, next_ws)
+        assert room_id not in mgr.rooms
+        async with b.Session() as s:
+            assert read_cells(await mgr.store.get_yjs_state(room_id, s), keys) == expected
+    finally:
+        if room.persist_task:
+            room.persist_task.cancel()
+            await asyncio.gather(room.persist_task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("router,kind", [(ws_scrum, "week"), (ws_scrum_retro, "retro")])
+async def test_scrum_socket_commits_reconnect_deletion_then_text_and_chip_before_replies(
+        committed_board, monkeypatch, router, kind):
+    b = committed_board
+    mgr, room_id, keys, client = await _seed_scrum_document(b, kind)
+    monkeypatch.setattr(router, "_verify_token", lambda token: {"user_id": b.uid})
+    monkeypatch.setattr(router, f"scrum_{kind}_collab_manager", mgr)
+
+    # 전체 삭제만 하면 상태 벡터가 그대로다. 재접속 때 보낸 step 2에 삭제 기록이 들어 있다.
+    before_delete = client.get_update()
+    server_vector = client.get_state()
+    write_cell_into_doc(client, keys[1], "")
+    assert client.get_state() == server_vector
+    step1 = cm._encode_state_vector(client)
+    step2 = cm._encode_update(client, server_vector)
+    write_cell_into_doc(client, keys[0], "마지막 글")
+    chip = XmlElement("taskRef")
+    client.get(keys[0], type=XmlFragment).children[0].children.append(chip)
+    chip.attributes["taskId"] = "123"
+    update = bytes([cm.MSG_SYNC, cm.SYNC_UPDATE]) + cm._encode_update(client, server_vector)[2:]
+    frames = [step1, step2, b"\x04\x01\x01", update, b"\x04\x01\x02"]
+    incoming = iter([{"type": "websocket.connect"},
+                     *({"type": "websocket.receive", "bytes": frame} for frame in frames),
+                     {"type": "websocket.disconnect", "code": 1000}])
+    results = []
+
+    async def receive():
+        return next(incoming)
+
+    async def send(event):
+        data = event.get("bytes", b"")
+        if data[:1] == b"\x04":
+            async with b.Session() as s:
+                results.append((data, await mgr.store.get_yjs_state(room_id, s)))
+
+    ws = WebSocket({"type": "websocket", "query_string": b"scrumSchemaVersion=1",
+                    "headers": [(b"host", b"test"), (b"origin", b"https://test")]}, receive, send)
+    await getattr(router, f"websocket_scrum_{kind}")(ws, b.bid, room_id)
+    assert [data for data, _ in results] == [b"\x04\x01\x01", b"\x04\x01\x02"]
+    restored = Doc()
+    restored.apply_update(before_delete)
+    restored.apply_update(results[0][1])
+    assert not str(restored.get(keys[1], type=XmlFragment))
+    assert read_cells(results[1][1], keys) == {keys[0]: "마지막 글", keys[1]: ""}
+    restored.apply_update(results[1][1])
+    assert 'taskId="123"' in str(restored.get(keys[0], type=XmlFragment))
+    assert room_id not in mgr.rooms
+    reopened = await _request(b.Session, lambda s: mgr.join(room_id, b.uid, _WS(), s))
+    assert 'taskId="123"' in str(reopened.doc.get(keys[0], type=XmlFragment))
+    assert not str(reopened.doc.get(keys[1], type=XmlFragment))

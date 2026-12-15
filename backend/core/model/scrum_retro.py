@@ -119,7 +119,9 @@ async def get_yjs_state(retro_id: int, db: AsyncSession, for_update: bool = Fals
 
 
 async def save_yjs_state(retro_id: int, yjs_state: bytes, db: AsyncSession):
-    await db.execute(text("""
+    result = await db.execute(text("""
         UPDATE scrum_retro SET yjs_state=:y, yjs_updated_at=NOW(), updated_at=NOW()
         WHERE retro_id=:r
     """), {'r': retro_id, 'y': yjs_state})
+    if result.rowcount != 1:
+        raise RuntimeError(f"Failed to update Scrum retro {retro_id}")

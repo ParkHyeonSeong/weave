@@ -239,11 +239,12 @@ async def test_concurrent_join_shares_one_room():
         await _settle(mgr, store, *joining)
 
 
-async def test_join_and_edit_during_leave_save_are_kept(monkeypatch):
+@pytest.mark.parametrize("scrum", [False, True])
+async def test_join_and_edit_during_leave_save_are_kept(monkeypatch, scrum):
     # 마지막 연결이 나가며 저장하는 사이 새 연결이 들어와 편집하면, 방도 그 편집도 남아야 한다.
     store = TxStore()
     monkeypatch.setattr(cm.db, "transactional_session", store.session)
-    mgr = cm.CollabManager(store)
+    mgr = cm.CollabManager(store, scrum=scrum)
     a, c = FakeWS(), FakeWS()
     await mgr.join(2, 1, a, None)
     await mgr.handle_message(2, a, _update_frame("a의 글"))
@@ -334,12 +335,13 @@ async def test_leave_during_debounced_commit_keeps_edit(monkeypatch):
         await _settle(mgr, store, leaving, debounce)
 
 
-async def test_overlapping_leave_saves_keep_latest(monkeypatch):
+@pytest.mark.parametrize("scrum", [False, True])
+async def test_overlapping_leave_saves_keep_latest(monkeypatch, scrum):
     # A의 마지막 퇴장 저장이 스냅샷을 뜬 뒤 UPDATE 전에 멈춘 사이 B가 들어와 편집하고 나간다. B의 A+B 저장이
     # 먼저, 옛 A 저장이 나중에 커밋되면 DB가 A로 되돌아간다 — 방을 다시 열면 A·B 편집이 모두 있어야 한다.
     store = TxStore()
     monkeypatch.setattr(cm.db, "transactional_session", store.session)
-    mgr = cm.CollabManager(store)
+    mgr = cm.CollabManager(store, scrum=scrum)
     a, b = FakeWS(), FakeWS()
     await mgr.join(7, 1, a, None)
     await mgr.handle_message(7, a, _update_frame("A의 글"))
@@ -490,13 +492,14 @@ async def test_room_open_and_roomless_rest_write_lock_the_row():
 
 # -- 마지막 퇴장 저장 중 REST 쓰기 (닫힌 방에 debounce가 남지 않게) ---------------------------------
 
-async def test_rest_write_during_last_leave_save_is_saved_before_room_closes(monkeypatch):
+@pytest.mark.parametrize("scrum", [False, True])
+async def test_rest_write_during_last_leave_save_is_saved_before_room_closes(monkeypatch, scrum):
     # 마지막 퇴장 저장이 save를 기다리는 사이 REST 쓰기가 아직 dict에 있는 방(라이브 경로)에 들어온다. 아무도 다시
     # 들어오지 않으면 방은 닫혀야 하지만, 그 쓰기는 닫히기 전에 저장돼야 한다 — 닫힌 방의 debounce에만 남으면
     # 30초 안에 서버가 내려갈 때(배포) 사라진다.
     store = TxStore()
     monkeypatch.setattr(cm.db, "transactional_session", store.session)
-    mgr = cm.CollabManager(store)
+    mgr = cm.CollabManager(store, scrum=scrum)
     a = FakeWS()
     await mgr.join(11, 1, a, None)
     await mgr.handle_message(11, a, _update_frame("a의 글"))
@@ -562,6 +565,43 @@ async def test_leave_does_not_retry_forever_when_save_fails(monkeypatch):
     try:
         await asyncio.wait_for(mgr.leave(13, 1, a), 1)
         assert 13 not in mgr.rooms
+    finally:
+        await _settle(mgr, store)
+
+
+@pytest.mark.parametrize("retry_succeeds", [False, True])
+async def test_empty_scrum_room_retries_once_and_closes_only_after_commit(monkeypatch, retry_succeeds):
+    store = TxStore()
+    save = store.save_yjs_state
+    attempts = 0
+
+    async def flaky_save(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1 or not retry_succeeds:
+            raise RuntimeError("db down")
+        await save(*args)
+
+    monkeypatch.setattr(cm.db, "transactional_session", store.session)
+    monkeypatch.setattr(cm, "PERSIST_DEBOUNCE_SECS", 0)
+    monkeypatch.setattr(store, "save_yjs_state", flaky_save)
+    mgr = cm.CollabManager(store, scrum=True)
+    ws = FakeWS()
+    room = await mgr.join(1, 1, ws, None)
+    try:
+        await mgr.handle_message(1, ws, _update_frame("퇴장 직전"))
+        await mgr.leave(1, 1, ws)
+        assert mgr.rooms.get(1) is room and room.dirty and attempts == 1
+        retry = room.persist_task
+        await asyncio.wait_for(retry, 1)
+        assert attempts == 2
+        if not retry_succeeds:
+            assert mgr.rooms.get(1) is room and room.dirty
+            assert room.persist_task is None or room.persist_task.done()
+            monkeypatch.setattr(store, "save_yjs_state", save)
+            await mgr.persist_all()
+        assert "퇴장 직전" in _text(store.state)
+        assert 1 not in mgr.rooms
     finally:
         await _settle(mgr, store)
 
@@ -719,5 +759,172 @@ async def test_canvas_keeps_existing_error_and_broadcast_behavior():
         await manager.handle_message(1, a, bytes([cm.MSG_SYNC, cm.SYNC_UPDATE, 1, 255]))
         await manager.apply_external_mutation(1, _write_hi, None)
         assert b.sent[0][1] == cm.SYNC_STEP2
+        await manager.handle_message(1, a, b"\x04\x01\x01")
+        assert a.sent == b.sent and len(a.sent) == 1
     finally:
         await _settle(manager, store)
+
+
+async def test_scrum_regular_save_answers_only_latest_request_on_live_socket_after_commit(monkeypatch):
+    store = TxStore()
+    monkeypatch.setattr(cm.db, "transactional_session", store.session)
+    monkeypatch.setattr(cm, "PERSIST_DEBOUNCE_SECS", 0)
+    mgr = cm.CollabManager(store, scrum=True)
+    a, b, legacy = FakeWS(), FakeWS(), FakeWS()
+    room = await mgr.join(1, 1, a, None)
+    await mgr.join(1, 1, b, None)
+    await mgr.join(1, 2, legacy, None)
+    try:
+        edit = _update_frame("일반 저장")
+        await mgr.handle_message(1, a, edit)
+        await mgr.handle_message(1, a, b"\x04\x00\x01")
+        await mgr.handle_message(1, a, b"\x04\x00\xac\x02")  # requestId 300
+        await mgr.handle_message(1, b, b"\x04\x00\x02")
+        assert not store.saving.is_set()
+        store.commit_gate.clear()
+        debounce = room.persist_task
+        await asyncio.wait_for(store.committing.wait(), 1)
+        assert a.sent == [] and b.sent == legacy.sent == [edit]
+        await mgr.leave(1, 1, b)
+        store.commit_gate.set()
+        await asyncio.wait_for(debounce, 1)
+        assert a.sent == [b"\x04\x01\xac\x02"]
+        assert b.sent == legacy.sent == [edit]
+        await mgr.handle_message(1, a, b"\x04\x00\x03")
+        await mgr.handle_message(1, a, b"\x04\x01\x04")
+        assert a.sent[1:] == [b"\x04\x01\x03", b"\x04\x01\x04"]
+        assert store.commits == 1
+    finally:
+        await _settle(mgr, store)
+
+
+async def test_scrum_commit_covers_only_the_edits_in_its_snapshot(monkeypatch):
+    store = TxStore()
+    monkeypatch.setattr(cm.db, "transactional_session", store.session)
+    monkeypatch.setattr(cm, "PERSIST_DEBOUNCE_SECS", 0)
+    mgr = cm.CollabManager(store, scrum=True)
+    a, b = FakeWS(), FakeWS()
+    room = await mgr.join(1, 1, a, None)
+    await mgr.join(1, 2, b, None)
+    store.commit_gate.clear()
+    try:
+        first, later = _update_frame("먼저"), _update_frame("나중에")
+        await mgr.handle_message(1, a, first)
+        await mgr.handle_message(1, a, b"\x04\x00\x01")
+        await mgr.handle_message(1, b, b"\x04\x00\x02")
+        debounce = room.persist_task
+        await asyncio.wait_for(store.committing.wait(), 1)
+        monkeypatch.setattr(cm, "PERSIST_DEBOUNCE_SECS", 30)
+        await mgr.handle_message(1, b, later)
+        await mgr.handle_message(1, b, b"\x04\x00\x03")
+        store.commit_gate.set()
+        await asyncio.wait_for(debounce, 1)
+        assert a.sent == [later, b"\x04\x01\x01"]
+        assert b.sent == [first] and room.dirty
+        assert "먼저" in _text(store.state) and "나중에" not in _text(store.state)
+        await mgr.handle_message(1, b, b"\x04\x01\x04")
+        assert b.sent == [first, b"\x04\x01\x04"]
+        assert "나중에" in _text(store.state) and not room.dirty
+    finally:
+        await _settle(mgr, store)
+
+
+@pytest.mark.parametrize("first_fails", [True, False])
+@pytest.mark.parametrize("immediate", [True, False])
+async def test_scrum_request_queued_during_regular_save_gets_only_its_success(
+        monkeypatch, first_fails, immediate):
+    store = TxStore()
+    store.save_gate.clear()
+
+    @contextlib.asynccontextmanager
+    async def first_transaction():
+        async with store.session() as session:
+            yield session
+            if first_fails:
+                raise RuntimeError("COMMIT failed")
+
+    monkeypatch.setattr(cm.db, "transactional_session", first_transaction)
+    monkeypatch.setattr(cm, "PERSIST_DEBOUNCE_SECS", 0)
+    mgr = cm.CollabManager(store, scrum=True)
+    a, b = FakeWS(), FakeWS()
+    room = await mgr.join(1, 1, a, None)
+    await mgr.join(1, 2, b, None)
+    edit = _update_frame("전환 직전")
+    await mgr.handle_message(1, a, edit)
+    await mgr.handle_message(1, a, b"\x04\x00\x01")
+    await mgr.handle_message(1, b, b"\x04\x00\x02")
+    debounce, followup = room.persist_task, None
+    try:
+        await asyncio.wait_for(store.saving.wait(), 1)
+        monkeypatch.setattr(cm.db, "transactional_session", store.session)
+        if immediate:
+            followup = asyncio.create_task(mgr.handle_message(1, a, b"\x04\x01\x03"))
+            await asyncio.sleep(0)
+            assert room.saves_pending == 2
+        else:
+            await mgr.handle_message(1, a, b"\x04\x00\x03")
+            followup = room.persist_task
+        store.save_gate.set()
+        await asyncio.wait_for(debounce, 1)
+        if followup is not None:
+            await asyncio.wait_for(followup, 1)
+        assert store.commits == 1 and "전환 직전" in _text(store.state)
+        assert a.sent == [b"\x04\x01\x03"]
+        assert b.sent == [edit, b"\x04\x00\x02" if first_fails else b"\x04\x01\x02"]
+    finally:
+        await _settle(mgr, store, debounce, followup)
+
+
+async def test_scrum_flush_rejects_bad_requests_and_reports_failed_commit_before_retry(monkeypatch):
+    store = TxStore()
+    mgr = cm.CollabManager(store, scrum=True)
+    a, b = FakeWS(), FakeWS()
+    room = await mgr.join(1, 1, a, None)
+    await mgr.join(1, 2, b, None)
+
+    @contextlib.asynccontextmanager
+    async def failed_commit():
+        async with store.session() as session:
+            yield session
+            raise RuntimeError("COMMIT failed")
+
+    monkeypatch.setattr(cm.db, "transactional_session", failed_commit)
+    try:
+        edit = _update_frame("확인할 글")
+        await mgr.handle_message(1, a, edit)
+        for invalid in (b"\x04", b"\x04\x01", b"\x04\x02\x01", b"\x04\x01\x00",
+                        b"\x04\x01\x81", b"\x04\x01\x01\x02", b"\x04\x01" + b"\xff" * 8 + b"\x01"):
+            await mgr.handle_message(1, a, invalid)
+        assert not store.saving.is_set() and a.sent == []
+        await mgr.handle_message(1, a, b"\x04\x01\x05")
+        assert a.sent == [b"\x04\x00\x05"] and b.sent == [edit]
+        assert room.dirty and store.state is None
+        monkeypatch.setattr(cm.db, "transactional_session", store.session)
+        await mgr.handle_message(1, a, b"\x04\x01\x06")
+        assert a.sent == [b"\x04\x00\x05", b"\x04\x01\x06"] and b.sent == [edit]
+        assert "확인할 글" in _text(store.state)
+    finally:
+        await _settle(mgr, store)
+
+
+async def test_slow_scrum_reply_does_not_block_next_commit(monkeypatch):
+    store = TxStore()
+    monkeypatch.setattr(cm.db, "transactional_session", store.session)
+    mgr = cm.CollabManager(store, scrum=True)
+    slow, peer = GatedWS(), FakeWS()
+    await mgr.join(1, 1, slow, None)
+    await mgr.join(1, 2, peer, None)
+    await mgr.handle_message(1, slow, _update_frame("먼저"))
+    first = asyncio.create_task(mgr.handle_message(1, slow, b"\x04\x01\x01"))
+    rest = None
+    try:
+        await asyncio.wait_for(slow.waiting.wait(), 1)
+        slow.waiting.clear()
+        rest = asyncio.create_task(mgr.apply_external_mutation(1, _write_hi, None))
+        await asyncio.wait_for(slow.waiting.wait(), 1)
+        await asyncio.wait_for(mgr.handle_message(1, peer, b"\x04\x01\x02"), 1)
+        assert "hi" in _text(store.state)
+        assert peer.sent[-1] == b"\x04\x01\x02"
+    finally:
+        slow.gate.set()
+        await _settle(mgr, store, first, rest)

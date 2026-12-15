@@ -58,8 +58,10 @@ async def get_yjs_state(week_id: int, db: AsyncSession, for_update: bool = False
 
 
 async def save_yjs_state(week_id: int, yjs_state: bytes, db: AsyncSession):
-    await db.execute(text("""
+    result = await db.execute(text("""
         UPDATE scrum_week
         SET yjs_state = :yjs_state, yjs_updated_at = NOW(), updated_at = NOW()
         WHERE week_id = :week_id
     """), {'week_id': week_id, 'yjs_state': yjs_state})
+    if result.rowcount != 1:
+        raise RuntimeError(f"Failed to update Scrum week {week_id}")

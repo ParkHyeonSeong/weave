@@ -14,6 +14,7 @@ logger = logging.getLogger("weave.collab")
 
 MSG_SYNC = 0
 MSG_AWARENESS = 1
+MSG_SCRUM_SAVE = 4
 
 SYNC_STEP1 = 0
 SYNC_STEP2 = 1
@@ -76,7 +77,7 @@ def _encode_update(doc: Doc, sv: bytes = None) -> bytes:
 
 class Room:
     __slots__ = ('room_id', 'doc', 'connections', 'awareness_states',
-                 'persist_task', 'dirty', 'version', 'save_lock', 'saves_pending')
+                 'persist_task', 'dirty', 'version', 'save_lock', 'saves_pending', 'save_requests')
 
     def __init__(self, room_id: int, doc: Doc):
         self.room_id = room_id
@@ -88,6 +89,7 @@ class Room:
         self.version = 0  # 편집마다 1씩 오른다 — 저장 도중 편집이 있었는지 _save가 판별한다
         self.save_lock = asyncio.Lock()  # 같은 방 저장을 한 번에 하나씩 돌린다(스냅샷 순서 = 커밋 순서)
         self.saves_pending = 0  # 락을 기다리거나 저장 중인 _save 수 — 0이 아니면 leave가 방을 지우지 않는다
+        self.save_requests: dict[WebSocket, tuple[int, int]] = {}  # 연결별 최신 (요청 번호, 문서 버전)
 
 
 class CollabManager:
@@ -134,35 +136,38 @@ class CollabManager:
         room.connections = [
             (uid, w) for uid, w in room.connections if w != ws
         ]
+        if self.scrum:
+            room.save_requests.pop(ws, None)
 
         logger.info("User %d left room %d (%d remaining)",
                      user_id, room_id, len(room.connections))
 
         if not room.connections:
-            # 연결이 없는 동안 걸린 debounce를 끊고 dirty면 저장한다. 취소한 debounce 저장이 저장·커밋 도중이었어도
-            # _save는 커밋이 끝난 뒤에만 dirty를 내리므로 dirty가 남아 있다. 저장을 기다리는 사이 REST 쓰기
-            # (apply_external_mutation)가 이 방에 들어오면 dirty가 다시 서고 debounce가 새로 걸리므로 그것까지
-            # 저장한다 — 남겨 두면 닫힌 방의 debounce만 그 쓰기를 들고 있다가, 서버가 먼저 내려가면 사라지거나
-            # 나중에 옛 문서로 저장해 그사이 새로 열린 방의 편집을 덮는다.
+            # 마지막 퇴장은 타이머를 기다리지 않는다. 저장 중 REST 쓰기가 추가되면 새 스냅샷까지 저장한다.
+            # 닫힌 방에 타이머를 남기면 옛 문서가 나중에 같은 번호로 열린 방의 편집을 덮을 수 있다.
             while not room.connections:
                 if room.persist_task and not room.persist_task.done():
                     room.persist_task.cancel()
                 if not room.dirty:
                     break
                 version = room.version
-                await self._save(room)
-                if room.saves_pending:
-                    break  # 뒤이은 저장(보통 다른 leave)이 더 새 스냅샷으로 저장하고, 그 leave가 이어서 판단한다
-                if room.dirty and room.version == version:
-                    break  # 저장 실패(DB 장애) — 지금처럼 다시 시도하지 않는다
+                committed = await self._save(room)
+                if room.saves_pending or (committed is None and room.version == version):
+                    break
 
-            # 저장을 기다리는 사이 새 연결이 들어왔거나 뒤이은 저장(다른 leave 등)이 아직 남아 있으면
-            # 방을 살려 둔다 — 지우면 그 연결의 편집이 버려지거나, 그 저장이 커밋되기 전에 들어온 연결이
-            # DB의 옛 상태로 새 방을 열어 덮어쓴다. 같은 방의 다른 leave가 이미 지웠을 수도 있다.
-            if room.connections or room.saves_pending or self.rooms.get(room_id) is not room:
-                return
-            del self.rooms[room_id]
-            logger.info("Room %d closed", room_id)
+            self._close_if_idle(room, retry=True)
+
+    def _close_if_idle(self, room: Room, *, retry=False):
+        # 저장 중 다른 연결이 들어오거나 뒤이은 저장이 대기할 수 있다. 새로 열린 같은 번호의 방도 건드리지 않는다.
+        if room.connections or room.saves_pending or self.rooms.get(room.room_id) is not room:
+            return
+        if self.scrum and room.dirty:
+            # 마지막 퇴장 때만 한 번 예약한다. 재시도도 실패하면 재입장·다음 쓰기·종료 때까지 문서를 보존한다.
+            if retry:
+                self._schedule_persist(room)
+            return
+        del self.rooms[room.room_id]
+        logger.info("Room %d closed", room.room_id)
 
     async def handle_message(self, room_id: int, sender_ws: WebSocket,
                              data: bytes):
@@ -180,6 +185,44 @@ class CollabManager:
             await self._handle_sync(room, sender_ws, data)
         elif msg_type == MSG_AWARENESS:
             await self._handle_awareness(room, sender_ws, data)
+        elif self.scrum and msg_type == MSG_SCRUM_SAVE:
+            await self._handle_save_request(room, sender_ws, data)
+
+    async def _handle_save_request(self, room: Room, ws: WebSocket, data: bytes):
+        """요청 [4, 즉시 저장 여부, varUint 요청 번호], 응답 [4, 커밋 성공 여부, 같은 번호]."""
+        # JS의 양의 안전한 정수는 최대 8바이트다. 잘린 번호나 뒤에 다른 필드가 붙은 요청은 무시한다.
+        if not 3 <= len(data) <= 10 or data[1] not in (0, 1):
+            return
+        request_id, _ = _read_var_uint(data, 2)
+        if not 0 < request_id < 2**53 or data[2:] != _write_var_uint(request_id):
+            return
+        if not any(peer is ws for _, peer in room.connections):
+            return
+
+        if not room.dirty:
+            await self._send_raw(ws, bytes([MSG_SCRUM_SAVE, 1]) + data[2:])
+            return
+        room.save_requests[ws] = (request_id, room.version)
+        if data[1]:
+            await self._save(room)
+        elif room.persist_task is None or room.persist_task.done():
+            # 이미 진행 중인 저장이 실패해도 뒤늦게 들어온 일반 요청에는 정기 저장 기회를 남긴다.
+            self._schedule_persist(room)
+
+    async def _answer_save_requests(self, room: Room, version: int, saved: bool,
+                                    requests_at_start: dict[WebSocket, tuple[int, int]]):
+        # 저장 중 추가한 편집은 다음 커밋을 기다린다. 소켓 전송은 DB 잠금을 풀고 나서 한다.
+        replies = []
+        for ws, (request_id, requested_version) in list(room.save_requests.items()):
+            # 같은 문서 버전이어도 저장 시작 뒤에 온 요청은 다음 저장에서 실패 여부를 판단한다.
+            if not saved and requests_at_start.get(ws) != (request_id, requested_version):
+                continue
+            if requested_version <= version:
+                del room.save_requests[ws]
+                data = bytes([MSG_SCRUM_SAVE, int(saved)]) + _write_var_uint(request_id)
+                replies.append(self._send_raw(ws, data))
+        if replies:
+            await asyncio.gather(*replies)
 
     async def _handle_sync(self, room: Room, sender_ws: WebSocket,
                            data: bytes):
@@ -266,6 +309,8 @@ class CollabManager:
 
         for item in dead:
             room.connections = [c for c in room.connections if c != item]
+            if self.scrum:
+                room.save_requests.pop(item[1], None)
 
     def _schedule_persist(self, room: Room):
         if room.persist_task and not room.persist_task.done():
@@ -278,36 +323,55 @@ class CollabManager:
     async def _debounced_persist(self, room: Room):
         try:
             await asyncio.sleep(PERSIST_DEBOUNCE_SECS)
+            if self.scrum:
+                # 새 입력이 타이머를 다시 걸어도 이미 시작한 커밋과 그 응답은 취소하지 않는다.
+                room.persist_task = None
             await self._save(room)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("Failed to persist room %d: %s", room.room_id, e)
 
-    async def _save(self, room: Room):
-        """room을 자기 트랜잭션으로 저장한다. 같은 방 저장은 save_lock으로 한 번에 하나씩 돌고
-        스냅샷을 락 안에서 뜨므로, 나중에 시작한 저장이 더 최신 스냅샷을 나중에 커밋한다.
-        dirty는 커밋까지 끝났고 그 사이 새 편집이 없었을 때만 내린다. 저장·커밋 도중 취소(leave,
-        새 편집의 debounce 재예약)되거나 _persist가 실패하면 dirty를 그대로 둔다."""
+    async def _save(self, room: Room) -> int | None:
+        """커밋한 문서 버전을 반환한다. 스크럼 UPDATE·커밋 실패는 None으로 알린다.
+        스냅샷과 커밋 순서가 같도록 save_lock 안에서 문서를 읽는다. 커밋 도중 추가한 편집은 dirty로 남긴다."""
         room.saves_pending += 1
         try:
             async with room.save_lock:
-                async with db.transactional_session() as session:
-                    version = room.version
-                    saved = await self._persist(room, session)
-                if saved and room.version == version:
-                    room.dirty = False
+                if self.scrum:
+                    if not room.dirty:
+                        return room.version
+                    requests_at_start = room.save_requests.copy()
+                version = room.version
+                try:
+                    async with db.transactional_session() as session:
+                        saved = await self._persist(room, session)
+                except Exception as e:
+                    if not self.scrum:
+                        raise
+                    logger.error("Scrum save failed for room %d: %s", room.room_id, e)
+                    saved = False
+                if saved:
+                    logger.info("Persisted room %d version %d", room.room_id, version)
+                    if room.version == version:
+                        room.dirty = False
         finally:
             room.saves_pending -= 1
+            if self.scrum:
+                self._close_if_idle(room)
+        if self.scrum and room.save_requests:
+            await self._answer_save_requests(room, version, saved, requests_at_start)
+        return version if saved else None
 
     async def _persist(self, room: Room, db_session) -> bool:
         """현재 doc 전체를 저장한다. dirty는 건드리지 않는다(_save가 커밋 뒤에 판단)."""
         try:
             state = room.doc.get_update()
             await self.store.save_yjs_state(room.room_id, state, db_session)
-            logger.info("Persisted room %d (%d bytes)", room.room_id, len(state))
             return True
         except Exception as e:
+            if self.scrum:
+                raise
             logger.error("Persist failed for room %d: %s", room.room_id, e)
             return False
 
