@@ -5,7 +5,9 @@ import { axios } from '@/library/_axios';
 import Avatar from '@/components/common/Avatar';
 import MessengerComposer from './MessengerComposer';
 import { showToast } from '@/components/Layout/Toast';
-import { buildSendMessage, sendAndConfirmMessage } from '@/library/messengerCompose';
+import {
+  buildSendMessage, chatRequestId, chatUserId, isChatReady, sendAndConfirmMessage, uploadMessageFiles,
+} from '@/library/messengerCompose';
 import { useUpdateBlocker } from '@/library/updateSafety';
 
 export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
@@ -15,13 +17,9 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   const [search, setSearch] = useState('');
   const [sending, setSending] = useState(false);
   const formRef = useRef(null);
+  const room = useRef(null);
+  const [myUserId] = useState(chatUserId);
   useUpdateBlocker('draft', selected.length > 0 || !!search);
-
-  let myUserId = 0;
-  try {
-    const profile = JSON.parse(sessionStorage.getItem('profile') || '{}');
-    myUserId = profile.user_id || 0;
-  } catch {}
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -36,6 +34,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   }, []);
 
   const toggleUser = (user) => {
+    room.current = null;
     setSelected((prev) => {
       const exists = prev.find((u) => u.user_id === user.user_id);
       if (exists) return prev.filter((u) => u.user_id !== user.user_id);
@@ -45,6 +44,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   };
 
   const removeUser = (userId) => {
+    room.current = null;
     setSelected((prev) => prev.filter((u) => u.user_id !== userId));
   };
 
@@ -56,44 +56,41 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
   });
 
   // composer 전송: 방 생성 → 원본 첨부 업로드 → 첫 메시지 전송 → 방 오픈
-  const handleComposerSubmit = async (payload) => {
-    if (selected.length === 0) return false;
-    if (wsRef.current?.readyState !== WebSocket.OPEN) {
+  const handleComposerSubmit = async (payload, attempt) => {
+    if (selected.length === 0 || !formRef.current) return false;
+    const ready = () => !!formRef.current && isChatReady(wsRef.current, myUserId);
+    if (!ready()) {
       showToast(t('messenger.chatRoom.notConnected'), 'error');
       return false;
     }
     setSending(true);
     try {
-      const memberIds = selected.map((u) => u.user_id);
-      const isDm = memberIds.length === 1;
-      const res = await axios.post('/chat', {
-        room_type: isDm ? 'dm' : 'group',
-        room_name: isDm ? null : selected.map((u) => u.username).join(', '),
-        member_ids: memberIds,
-      });
-      if (!res.data.status) { showToast(t('messenger.newChat.createRoomFailed'), 'error'); return false; }
-      const roomId = res.data.room_id;
-
-      // 원본(uploaded:false) 첨부를 새 방에 업로드
-      const uploaded = [];
-      for (const a of payload.attachments) {
-        const fd = new FormData();
-        fd.append('file', a.file);
-        const up = await axios.post(`/chat/upload?room_id=${roomId}`, fd, {
-          headers: { 'Content-Type': 'multipart/form-data' },
+      // POST 응답 자체를 잃어도 같은 대상에게 재시도하면 처음 만든 방을 돌려받는다.
+      room.current ??= { clientId: chatRequestId(), uploads: new WeakMap() };
+      const target = room.current;
+      if (!target.roomId) {
+        const isDm = selected.length === 1;
+        const res = await axios.post('/chat', {
+          client_room_id: target.clientId,
+          room_type: isDm ? 'dm' : 'group',
+          room_name: isDm ? null : selected.map((u) => u.username).join(', '),
+          member_ids: selected.map((u) => u.user_id),
         });
-        if (!up.data.status) { showToast(t('messenger.newChat.imageUploadFailed'), 'error'); return false; }
-        uploaded.push({ url: up.data.url, file_name: up.data.file_name, file_type: up.data.file_type, file_size: up.data.file_size });
+        if (!res.data.status || !res.data.room_id) {
+          showToast(t('messenger.newChat.createRoomFailed'), 'error');
+          return false;
+        }
+        target.roomId = res.data.room_id;
       }
-
-      if (wsRef.current?.readyState !== WebSocket.OPEN) {
-        showToast(t('messenger.chatRoom.notConnected'), 'error');
+      const uploaded = await uploadMessageFiles(target.roomId, payload.attachments, target.uploads, ready);
+      if (!formRef.current) return false;
+      if (!ready() || !uploaded) {
+        showToast(t(!ready() ? 'messenger.chatRoom.notConnected' : 'messenger.composer.uploadFailed'), 'error');
         return false;
       }
-      const message = buildSendMessage(roomId, payload, uploaded);
-      const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message);
-      if (!confirmed) showToast(t('messenger.chatRoom.unconfirmed'), 'warning');
-      else if (formRef.current) onOpenRoom(roomId);
+      const message = buildSendMessage(target.roomId, payload, uploaded);
+      const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message, attempt);
+      if (!confirmed && formRef.current) showToast(t('messenger.chatRoom.unconfirmed'), 'warning');
       return confirmed;
     } catch {
       showToast(t('messenger.newChat.sendFailed'), 'error');
@@ -160,6 +157,7 @@ export default function MessengerNewChat({ wsRef, onBack, onOpenRoom }) {
         disabled={selected.length === 0}
         selfDrop
         onSubmit={handleComposerSubmit}
+        onConfirmed={onOpenRoom}
       />
     </div>
   );

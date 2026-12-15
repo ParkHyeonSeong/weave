@@ -97,6 +97,7 @@ let messageId = 0;
 const receive = (roomId, content, fields = {}) => act(async () => {
   const message = {
     message_id: ++messageId, room_id: roomId, sender_id: ME, content,
+    client_message_id: sentMessages().at(-1)?.client_message_id,
     created_at: '2026-12-15T12:00:00Z', attachments: [], ...fields,
   };
   window.dispatchEvent(new CustomEvent('chat:ws_message', {
@@ -177,7 +178,7 @@ beforeAll(() => {
 beforeEach(() => {
   sessionStorage.clear();
   sessionStorage.setItem('profile', JSON.stringify({ user_id: ME }));
-  wsRef = { current: Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, send: vi.fn() }) };
+  wsRef = { current: Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, chatReadyUserId: ME, send: vi.fn() }) };
   URL.createObjectURL = vi.fn((file) => `blob:${file.name}`);
   URL.revokeObjectURL = vi.fn();
   axios.get.mockImplementation(async (url) => {
@@ -246,7 +247,9 @@ describe('메신저 방별 초안', () => {
     // B 방에서 보낸 메시지에 A 방의 첨부·참조·멘션 대상이 섞이지 않는다
     await typeText('hello B');
     await clickSend();
-    expect(sentMessages().at(-1)).toEqual({ action: 'send_message', room_id: 102, content: 'hello B' });
+    expect(sentMessages().at(-1)).toEqual({
+      action: 'send_message', room_id: 102, content: 'hello B', client_message_id: expect.any(String),
+    });
     await receive(102, 'hello B');
 
     await clickListItem('Room A');
@@ -258,6 +261,7 @@ describe('메신저 방별 초안', () => {
     await clickSend();
     expect(sentMessages().at(-1)).toEqual({
       action: 'send_message',
+      client_message_id: expect.any(String),
       room_id: 101,
       content: '@alice draft for A',
       task_id: TASK.task_id,
@@ -298,6 +302,9 @@ describe('메신저 방별 초안', () => {
     await receive(702, '전송');
     await receive(701, '전송', { sender_id: ALICE.user_id });
     await receive(701, '다른 내용');
+    await receive(701, '전송', { client_message_id: undefined });
+    await receive(701, '전송', { client_message_id: crypto.randomUUID() });
+    expect(textarea().readOnly).toBe(true);
     await openFromNotification(702);
     await typeText('다른 방 초안');
     await openFromNotification(701);

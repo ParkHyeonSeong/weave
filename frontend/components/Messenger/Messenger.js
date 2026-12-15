@@ -98,18 +98,28 @@ export default function Messenger({ wsRef, activeRoomRef, panelWidth, isMobile, 
         {activeTab === 'chats' ? (
           <MessengerChatList onOpenRoom={handleOpenRoom} onNewChat={handleNewChat} activeRoomId={activeRoomId} />
         ) : (
-          <MessengerUserList onOpenRoom={handleOpenRoom} />
+          <MessengerUserList
+            wsRef={wsRef} onOpenRoom={handleOpenRoom}
+            activeRoomId={activeRoomId} showNewChat={showNewChat}
+          />
         )}
       </div>
     </div>
   );
 
-  // --- Split view (넓은 패널) ---
-  if (isSplitView) {
+  const mobileClass = isMobile ? ' Messenger--mobile' : '';
+  const pipClass = isPip ? ' Messenger--pip' : '';
+  const panelClass = isSplitView
+    ? `Messenger Messenger--split ${sidebarCollapsed ? 'Messenger--collapsed' : ''}`
+    : `Messenger${mobileClass}${pipClass}`;
+  const panelStyle = isMobile || isPip ? undefined : { width: panelWidth };
+
+  // 새 대화의 수신자와 첨부는 작성창에만 있다. 폭이 바뀌어도 같은 위치에 유지한다.
+  if (isSplitView || showNewChat) {
     return (
-      <div className={`Messenger Messenger--split ${sidebarCollapsed ? 'Messenger--collapsed' : ''}`} style={{ width: panelWidth }}>
-        {!sidebarCollapsed && listPanel}
-        <div className="Messenger__RoomPanel">
+      <div className={panelClass} style={panelStyle}>
+        {isSplitView && !sidebarCollapsed && listPanel}
+        <div className="Messenger__RoomPanel" style={isSplitView ? undefined : { display: 'contents' }}>
           {showNewChat ? (
             <MessengerNewChat
               wsRef={wsRef}
@@ -160,14 +170,9 @@ export default function Messenger({ wsRef, activeRoomRef, panelWidth, isMobile, 
     );
   }
 
-  // --- Narrow view (기존 동작: 뷰 전환) ---
-  const mobileClass = isMobile ? ' Messenger--mobile' : '';
-  const pipClass = isPip ? ' Messenger--pip' : '';
-  const narrowStyle = isMobile || isPip ? undefined : { width: panelWidth };
-
   if (activeRoomId) {
     return (
-      <div className={`Messenger${mobileClass}${pipClass}`} style={narrowStyle}>
+      <div className={panelClass} style={panelStyle}>
         <MessengerChatRoom
           key={activeRoomId}
           roomId={activeRoomId}
@@ -178,20 +183,8 @@ export default function Messenger({ wsRef, activeRoomRef, panelWidth, isMobile, 
     );
   }
 
-  if (showNewChat) {
-    return (
-      <div className={`Messenger${mobileClass}${pipClass}`} style={narrowStyle}>
-        <MessengerNewChat
-          wsRef={wsRef}
-          onBack={handleBack}
-          onOpenRoom={handleOpenRoom}
-        />
-      </div>
-    );
-  }
-
   return (
-    <div className={`Messenger${mobileClass}${pipClass}`} style={narrowStyle}>
+    <div className={panelClass} style={panelStyle}>
       {listPanel}
     </div>
   );

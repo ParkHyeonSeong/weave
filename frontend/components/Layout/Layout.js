@@ -354,7 +354,7 @@ export default function Layout({ children }) {
     subscribeToPush();
 
     // WebSocket URL: axios base URL 기반으로 생성
-    const wsUrl = `${getWsBaseURL()}/api/ws/chat`;
+    const wsUrl = `${getWsBaseURL()}/api/ws/chat?chat_retry=1`;
 
     let reconnectTimer = null;
     let alive = true;
@@ -381,8 +381,14 @@ export default function Layout({ children }) {
       };
 
       ws.onmessage = (event) => {
+        if (!alive || wsRef.current !== ws) return;
         try {
           const data = JSON.parse(event.data);
+          if (data.type === 'chat_ready') {
+            ws.chatReadyUserId = Number.isInteger(data.user_id) && data.user_id === profile.user_id
+              ? data.user_id : null;
+            return;
+          }
           // 컴포넌트에 전달용 커스텀 이벤트
           window.dispatchEvent(new CustomEvent('chat:ws_message', { detail: data }));
 

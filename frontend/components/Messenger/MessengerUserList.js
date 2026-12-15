@@ -1,14 +1,21 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
 import { axios } from '@/library/_axios';
 import Avatar from '@/components/common/Avatar';
+import { showToast } from '@/components/Layout/Toast';
+import { chatRequestId, chatUserId, isChatReady } from '@/library/messengerCompose';
 
-export default function MessengerUserList({ onOpenRoom }) {
+export default function MessengerUserList({ wsRef, onOpenRoom, activeRoomId, showNewChat }) {
   const { t } = useTranslation();
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState('');
   const [onlineSet, setOnlineSet] = useState(new Set());
+  const [myUserId] = useState(chatUserId);
+  const pendingDm = useRef(null);
+
+  // 분할 화면에서는 다른 방으로 이동해도 사용자 목록이 남는다.
+  useLayoutEffect(() => () => { pendingDm.current = null; }, [activeRoomId, showNewChat]);
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -48,23 +55,26 @@ export default function MessengerUserList({ onOpenRoom }) {
 
   // DM 시작
   const handleStartDM = async (targetUserId) => {
+    if (!isChatReady(wsRef.current, myUserId)) {
+      showToast(t('messenger.chatRoom.notConnected'), 'error');
+      return;
+    }
+    if (pendingDm.current?.targetUserId !== targetUserId) {
+      pendingDm.current = { targetUserId, id: chatRequestId() };
+    }
+    const request = pendingDm.current;
     try {
       const res = await axios.post('/chat', {
         room_type: 'dm',
         member_ids: [targetUserId],
+        client_room_id: request.id,
       });
-      if (res.data.status) {
+      if (res.data.status && pendingDm.current === request && chatUserId() === myUserId) {
+        pendingDm.current = null;
         onOpenRoom(res.data.room_id);
       }
     } catch {}
   };
-
-  // 현재 로그인 사용자 제외
-  let myUserId = 0;
-  try {
-    const profile = JSON.parse(sessionStorage.getItem('profile') || '{}');
-    myUserId = profile.user_id || 0;
-  } catch {}
 
   // /chat/users 응답에는 email이 없다(보안 수정 47b332b) — 이름으로만 찾는다.
   const keyword = search.toLowerCase();

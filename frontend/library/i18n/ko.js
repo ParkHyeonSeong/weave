@@ -2065,14 +2065,14 @@ const ko = {
     newChat: {
       toLabel: '받는 사람:',
       createRoomFailed: '채팅방을 만들지 못했습니다.',
-      imageUploadFailed: '이미지 업로드에 실패했습니다.',
       sendFailed: '메시지를 보내지 못했습니다.',
     },
     chatRoom: {
       defaultRoomName: '채팅',
       newMessages: '새 메시지',
-      notConnected: '메시지를 보낼 수 없습니다. 연결을 확인해주세요.',
-      unconfirmed: '전송 여부를 확인하지 못했어요. 다시 보내기 전에 채팅방에서 메시지를 확인해 주세요.',
+      notConnected: '채팅 연결을 확인하고 있어요. 잠시 후 다시 시도해 주세요.',
+      unconfirmed: '전송 여부를 확인하지 못했어요. 그대로 다시 보내면 같은 메시지로 처리돼요.',
+      edited: '이전 메시지가 이미 도착했을 수 있어요. 수정한 내용은 새 메시지로 전송돼요.',
     },
     composer: {
       attachFiles: '파일 첨부',

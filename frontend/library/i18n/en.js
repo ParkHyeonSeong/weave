@@ -2066,14 +2066,14 @@ const en = {
     newChat: {
       toLabel: 'To:',
       createRoomFailed: 'Could not create the chat room.',
-      imageUploadFailed: 'Could not upload the image.',
       sendFailed: 'Could not send the message.',
     },
     chatRoom: {
       defaultRoomName: 'Chat',
       newMessages: 'New messages',
-      notConnected: 'Could not send the message. Please check your connection.',
-      unconfirmed: 'We couldn’t confirm delivery. Check the chat before sending again.',
+      notConnected: 'We’re checking your chat connection. Please try again shortly.',
+      unconfirmed: 'We couldn’t confirm delivery. You can resend without changes to avoid a duplicate.',
+      edited: 'The previous message may have arrived. Your edits will be sent as a new message.',
     },
     composer: {
       attachFiles: 'Attach files',

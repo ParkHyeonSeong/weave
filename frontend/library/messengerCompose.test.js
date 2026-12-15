@@ -52,15 +52,19 @@ describe('buildAttachmentsPayload', () => {
 });
 
 describe('buildSendMessage', () => {
-  const base = { content: 'hi', taskId: null, canvasPageId: null, issueId: null, mentionedUserIds: [] };
-  it('기본은 action/room_id/content만', () => {
-    expect(buildSendMessage(7, base, [])).toEqual({ action: 'send_message', room_id: 7, content: 'hi' });
+  const clientMessageId = '3b228f26-3331-4125-b77e-467669f9b49e';
+  const base = { clientMessageId, content: 'hi', taskId: null, canvasPageId: null, issueId: null, mentionedUserIds: [] };
+  it('같은 초안은 다시 보내도 같은 전송 번호를 넣는다', () => {
+    expect(buildSendMessage(7, base, [])).toEqual({
+      action: 'send_message', room_id: 7, content: 'hi', client_message_id: clientMessageId,
+    });
+    expect(buildSendMessage(7, base, []).client_message_id).toBe(clientMessageId);
   });
   it('refs/멘션/첨부를 조건부로 포함', () => {
-    const p = { content: 'x', taskId: 1, canvasPageId: 2, issueId: 3, mentionedUserIds: [9] };
+    const p = { clientMessageId, content: 'x', taskId: 1, canvasPageId: 2, issueId: 3, mentionedUserIds: [9] };
     const att = [{ url: '/a.png', file_name: 'a.png', file_type: 'image/png', file_size: 5 }];
     expect(buildSendMessage(7, p, att)).toEqual({
-      action: 'send_message', room_id: 7, content: 'x',
+      action: 'send_message', room_id: 7, content: 'x', client_message_id: clientMessageId,
       task_id: 1, canvas_page_id: 2, issue_id: 3, mentioned_user_ids: [9], attachments: att,
     });
   });

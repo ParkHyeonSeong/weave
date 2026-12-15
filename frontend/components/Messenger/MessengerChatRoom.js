@@ -10,11 +10,21 @@ import IssueRefCard from './IssueRefCard';
 import MessengerComposer from './MessengerComposer';
 import { useLightbox } from '@/components/common/LightboxProvider';
 import { showToast } from '@/components/Layout/Toast';
-import { buildSendMessage, formatFileSize, sendAndConfirmMessage } from '@/library/messengerCompose';
+import {
+  buildSendMessage, chatUserId, formatFileSize, isChatReady, sendAndConfirmMessage, uploadMessageFiles,
+} from '@/library/messengerCompose';
 import { isChatViewing, mergeMissedMessages } from '@/library/chatRoomSync';
 import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 
 const isImageType = (fileType) => fileType?.startsWith('image/');
+
+// 재전송 확인은 이미 표시 중인 글이거나 그보다 앞선 글일 수 있다.
+function insertMessage(messages, message) {
+  if (messages.some(m => m.message_id === message.message_id)) return messages;
+  const next = [...messages, message];
+  if (messages.at(-1)?.message_id > message.message_id) next.sort((a, b) => a.message_id - b.message_id);
+  return next;
+}
 
 export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, headerLeft, headerRight }) {
   const { t } = useTranslation();
@@ -41,11 +51,7 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
   const readPendingRef = useRef(false);   // 안 보이는 동안 온 메시지를 아직 읽음 처리하지 않았다
   const reloadPendingRef = useRef(false); // 재연결 뒤 끊긴 사이 놓친 메시지를 아직 다시 불러오지 않았다
 
-  let myUserId = 0;
-  try {
-    const profile = JSON.parse(sessionStorage.getItem('profile') || '{}');
-    myUserId = profile.user_id || 0;
-  } catch {}
+  const [myUserId] = useState(chatUserId);
 
   // 이 방이 그려진 문서(메인 창 또는 PiP 창)를 사용자가 실제로 보고 있는가
   const isViewing = () => isChatViewing(rootRef.current?.ownerDocument);
@@ -65,7 +71,8 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
         const res = await axios.get(`/chat/${roomId}/messages`);
         if (res.data.status) {
           const msgs = res.data.messages.reverse();
-          setMessages(msgs);
+          // 조회 도중 소켓으로 먼저 도착한 메시지도 남긴다.
+          setMessages(received => received.reduce(insertMessage, msgs));
           setRoomType(res.data.room_type || 'dm');
           setMyLastReadAt(res.data.my_last_read_at || null);
           setShowUnreadDivider(true);
@@ -88,10 +95,7 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
     const handleWsMessage = (e) => {
       const data = e.detail;
       if (data.type === 'new_message' && data.room_id === roomId) {
-        setMessages((prev) => {
-          if (prev.some((m) => m.message_id === data.message.message_id)) return prev;
-          return [...prev, data.message];
-        });
+        setMessages((prev) => insertMessage(prev, data.message));
         // 실제로 보고 있을 때만 읽음 처리한다. 안 보이면 다시 보일 때로 미룬다
         // (그동안 Layout이 다른 방처럼 토스트·소리·OS 알림·배지를 띄운다).
         if (isViewing()) sendMarkRead();
@@ -200,16 +204,19 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
   }, []);
 
   // -- 메시지 전송 (컴포저 onSubmit) --
-  const handleComposerSubmit = async (payload) => {
-    if (wsRef.current?.readyState !== WebSocket.OPEN) {
+  const handleComposerSubmit = async (payload, attempt) => {
+    const ready = () => isChatReady(wsRef.current, myUserId);
+    if (!ready()) {
       showToast(t('messenger.chatRoom.notConnected'), 'error');
       return false;
     }
-    const attachments = payload.attachments.map((a) => ({
-      url: a.url, file_name: a.file_name, file_type: a.file_type, file_size: a.file_size,
-    }));
+    const attachments = await uploadMessageFiles(roomId, payload.attachments, attempt.uploads, ready).catch(() => null);
+    if (!ready() || !attachments) {
+      showToast(t(!ready() ? 'messenger.chatRoom.notConnected' : 'messenger.composer.uploadFailed'), 'error');
+      return false;
+    }
     const message = buildSendMessage(roomId, payload, attachments);
-    const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message);
+    const confirmed = await sendAndConfirmMessage(wsRef.current, myUserId, message, attempt);
     if (!confirmed) showToast(t('messenger.chatRoom.unconfirmed'), 'warning');
     return confirmed;
   };
@@ -495,6 +502,7 @@ export default function MessengerChatRoom({ roomId, wsRef, onBack, hideback, hea
 
       <MessengerComposer
         ref={composerRef}
+        wsRef={wsRef}
         roomId={roomId}
         members={members}
         onSubmit={handleComposerSubmit}

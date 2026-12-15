@@ -85,7 +85,8 @@ afterEach(async () => {
 
 it('접힌 메신저의 첨부만 있는 방과 다른 방의 초안을 현재 계정에서만 찾는다', async () => {
   const onSubmit = vi.fn(async () => true);
-  const composer = <MessengerComposer roomId={12} members={[]} onSubmit={onSubmit} />;
+  const wsRef = { current: { readyState: WebSocket.OPEN, chatReadyUserId: 7 } };
+  const composer = <MessengerComposer wsRef={wsRef} roomId={12} members={[]} onSubmit={onSubmit} />;
   const upload = Promise.withResolvers();
   axios.post.mockReturnValueOnce(upload.promise);
   await render(composer);
@@ -121,6 +122,9 @@ it('새 대화는 첨부만 있어도 보류하고 연결이 끊긴 첫 전송�
   expect(onOpenRoom).not.toHaveBeenCalled();
   expect(axios.post).not.toHaveBeenCalled();
   wsRef.current.readyState = WebSocket.OPEN;
+  await click('.MessengerChatRoom__SendBtn');
+  expect(axios.post).not.toHaveBeenCalled();
+  wsRef.current.chatReadyUserId = 7;
   const create = Promise.withResolvers();
   axios.post.mockReturnValueOnce(create.promise);
   await click('.MessengerChatRoom__SendBtn');
@@ -135,7 +139,7 @@ it('새 대화는 첨부만 있어도 보류하고 연결이 끊긴 첫 전송�
 });
 
 it.each(['close', 'confirmed'])('새 대화는 첫 메시지 확인 후에만 방을 연다 (%s)', async result => {
-  const socket = Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, send: vi.fn() });
+  const socket = Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, chatReadyUserId: 7, send: vi.fn() });
   const onOpenRoom = vi.fn();
   await render(<MessengerNewChat wsRef={{ current: socket }} onOpenRoom={onOpenRoom} />);
   await click('.MessengerNewChat__UserItem');
@@ -150,7 +154,8 @@ it.each(['close', 'confirmed'])('새 대화는 첫 메시지 확인 후에만 �
     expect(find('.MessengerChatRoom__InputField').value).toBe('첫 메시지');
     expect(reasons()).toContain('draft');
   } else {
-    const message = { message_id: 12, room_id: 10, sender_id: 7, content: '첫 메시지', attachments: [] };
+    const { client_message_id } = JSON.parse(socket.send.mock.calls[0][0]);
+    const message = { message_id: 12, room_id: 10, sender_id: 7, content: '첫 메시지', attachments: [], client_message_id };
     await act(async () => window.dispatchEvent(new CustomEvent('chat:ws_message', {
       detail: { type: 'new_message', room_id: 10, message },
     })));
@@ -162,7 +167,8 @@ it.each(['close', 'confirmed'])('새 대화는 첫 메시지 확인 후에만 �
 
 it('업로드 실패가 빈 초안으로 처리되지 않고 직접 재시도해 보내면 해제된다', async () => {
   axios.post.mockResolvedValueOnce(rejected).mockResolvedValueOnce({ data: { status: true, url: '/a', file_name: 'private.txt' } });
-  await render(<MessengerComposer roomId={24} members={[]} onSubmit={async () => true} />);
+  const wsRef = { current: { readyState: WebSocket.OPEN, chatReadyUserId: 7 } };
+  await render(<MessengerComposer wsRef={wsRef} roomId={24} members={[]} onSubmit={async () => true} />);
   await attach();
   expect(reasons()).toContain('failed');
   await attach();

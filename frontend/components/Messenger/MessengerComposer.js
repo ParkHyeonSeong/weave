@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useImperativeHandle, forwardRef } from 'react';
+import { useState, useMemo, useRef, useEffect, useLayoutEffect, useImperativeHandle, forwardRef } from 'react';
 import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
 import { useTranslation } from 'react-i18next';
 import { Paperclip, File as FileIcon, Send, X } from 'lucide-react';
@@ -6,6 +6,7 @@ import { axios } from '@/library/_axios';
 import { showToast } from '@/components/Layout/Toast';
 import {
   isCodeMode, parseSlashInput, buildAttachmentsPayload, formatFileSize, roomDraftKey, loadRoomDraft, saveRoomDraft,
+  chatUserId, createMessageAttempt, isChatReady,
 } from '@/library/messengerCompose';
 import { getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
@@ -49,12 +50,13 @@ const getFileExtension = (filename) => {
 };
 
 const MessengerComposer = forwardRef(function MessengerComposer(
-  { roomId = null, members, disabled = false, onSubmit, selfDrop = false },
+  { roomId = null, wsRef, members, disabled = false, onSubmit, onConfirmed, selfDrop = false },
   ref
 ) {
   const { t } = useTranslation();
   // 방마다 작성부가 새로 마운트된다(Messenger가 방 화면을 roomId로 key) — 마운트한 계정의 그 방 초안으로 시작한다.
   const [draftKey] = useState(() => roomDraftKey(roomId));
+  const [myUserId] = useState(chatUserId);
   const [draft] = useState(() => loadRoomDraft(draftKey));
   const [input, setInput] = useState(draft?.input ?? '');
   const [attachedTask, setAttachedTask] = useState(draft?.attachedTask ?? null);
@@ -68,6 +70,7 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   const [pendingFiles, setPendingFiles] = useState(draft?.pendingFiles ?? []);
   const [isDragOver, setIsDragOver] = useState(false);
   const [pendingSend, setPendingSend] = useState(draft?.pendingSend ?? null);
+  const [attempt, setAttempt] = useState(draft?.attempt ?? null);
   const sending = !!pendingSend;
   const [uploadFailed, setUploadFailed] = useState(false);
   useUpdateBlocker('failed', uploadFailed);
@@ -76,12 +79,24 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   const fileInputRef = useRef(null);
   const justSelectedRef = useRef(false);
   const dragCounterRef = useRef(0);
-  // 쓰는 동안 그 방 초안을 계속 남긴다. 떠날 때만 남기면 팝아웃 전환처럼 같은 방이 한 번에 다시
-  // 그려질 때 새 작성부가 옛 작성부보다 먼저 초안을 읽는다. 보내서 비면 초안이 지워진다.
+  // 기존 방의 읽음 표시로 members가 바뀌어도 작성 중인 메시지의 대상은 그대로다.
+  const recipients = roomId ? null : members;
+  const revision = useMemo(() => ({
+    input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles,
+  }), [input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles, recipients]);
+  const previous = useRef(revision);
   useLayoutEffect(() => {
-    if (sending) return;
-    saveRoomDraft(draftKey, { input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles });
-  }, [draftKey, input, attachedTask, attachedDoc, attachedIssue, mentionedUserIds, pendingFiles, sending]);
+    if (previous.current === revision) return;
+    previous.current = revision;
+    if (attempt?.sent) showToast(t('messenger.chatRoom.edited'), 'warning');
+    attempt?.stop?.();
+    setAttempt(null);
+    // 팝아웃 전환 때 새 작성부가 옛 작성부의 정리보다 먼저 그려져도 이 초안을 복원한다.
+    saveRoomDraft(draftKey, revision);
+  }, [draftKey, revision, attempt, t]);
+  useLayoutEffect(() => () => {
+    if (!draftKey) attempt?.stop?.();
+  }, [draftKey, attempt]);
   // 떠날 때 초안에 남지 않은 미리보기(업로드 중이던 파일 등)만 해제한다 — 남은 것은 돌아왔을 때 다시 보인다.
   const pendingFilesRef = useRef([]);
   useEffect(() => { pendingFilesRef.current = pendingFiles; }, [pendingFiles]);
@@ -122,7 +137,8 @@ const MessengerComposer = forwardRef(function MessengerComposer(
     const tempId = `${Date.now()}_${Math.random()}`;
     const preview = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
 
-    if (!roomId) {
+    if (!roomId || !isChatReady(wsRef.current, myUserId)) {
+      if (roomId) showToast(t('messenger.chatRoom.notConnected'), 'error');
       setPendingFiles((prev) => {
         if (prev.length >= MAX_FILES) {
           if (preview) URL.revokeObjectURL(preview);
@@ -244,7 +260,9 @@ const MessengerComposer = forwardRef(function MessengerComposer(
     const attachments = buildAttachmentsPayload(pendingFiles);
     if (!content && !attachedTask && !attachedDoc && !attachedIssue && attachments.length === 0) return;
 
+    const request = attempt ?? createMessageAttempt();
     const payload = {
+      clientMessageId: request.id,
       content,
       attachments,
       taskId: attachedTask?.task_id ?? null,
@@ -254,24 +272,37 @@ const MessengerComposer = forwardRef(function MessengerComposer(
     };
 
     const finish = beginUpdateBlock('saving');
-    const result = Promise.resolve().then(() => onSubmit(payload)).catch(() => false);
+    const result = Promise.resolve().then(() => onSubmit(payload, request)).catch(() => false);
     // 응답 전에 방을 떠나거나 돌아와도 같은 전송 결과를 기다리고 중복으로 보내지 않는다.
-    if (current) saveRoomDraft(draftKey, { ...current, pendingSend: result });
+    if (current) saveRoomDraft(draftKey, { ...current, attempt: request, pendingSend: result });
+    if (!attempt) {
+      setAttempt(request);
+      request.confirmed.then(() => {
+        if (draftKey && loadRoomDraft(draftKey)?.attempt !== request) return;
+        saveRoomDraft(draftKey, { pendingFiles: [] });
+        pendingFiles.forEach((f) => { if (f.preview) URL.revokeObjectURL(f.preview); });
+      });
+    }
     setPendingSend(result);
     const ok = await result;
     if (ok) {
-      saveRoomDraft(draftKey, { pendingFiles: [] });
-      pendingFiles.forEach((f) => { if (f.preview) URL.revokeObjectURL(f.preview); });
-    } else if (current) {
-      saveRoomDraft(draftKey, current);
+      request.confirm(roomId);
+    } else if (current && loadRoomDraft(draftKey)?.pendingSend === result) {
+      saveRoomDraft(draftKey, { ...current, attempt: request, pendingSend: null });
     }
     finish();
   };
 
   useEffect(() => {
-    pendingSend?.then(ok => {
-      setPendingSend(null);
-      if (!ok) return;
+    pendingSend?.then(() => setPendingSend(null));
+  }, [pendingSend]);
+
+  useLayoutEffect(() => {
+    if (!attempt) return;
+    let active = true;
+    attempt.confirmed.then(confirmedRoom => {
+      if (!active) return;
+      setAttempt(null);
       setUploadFailed(false);
       setInput('');
       setAttachedTask(null);
@@ -282,8 +313,10 @@ const MessengerComposer = forwardRef(function MessengerComposer(
       setSlashMenuIdx(0);
       setMentionedUserIds([]);
       setPendingFiles([]);
+      onConfirmed?.(confirmedRoom);
     });
-  }, [pendingSend]);
+    return () => { active = false; };
+  }, [attempt, onConfirmed]);
 
   const filteredSlashCommands = filterSlashCommands(input);
 
