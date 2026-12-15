@@ -50,6 +50,33 @@ function start(Socket, onIncompatible) {
 }
 
 describe('attachWsTokenRefresh 재연결 간격', () => {
+  it('스크럼의 연속 1011은 열려도 대기를 늘리고 오래 연결된 뒤에만 초기화한다', async () => {
+    vi.useFakeTimers();
+    class OpenSocket {
+      constructor() {
+        created++; this.OPEN = 1;
+        setTimeout(() => { this.readyState = 1; this.onopen(); }, 1);
+      }
+      send() {} close() {}
+    }
+    const provider = start(OpenSocket, vi.fn());
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+      await vi.advanceTimersByTimeAsync(2);
+      provider.ws.onclose({ code: 1011 });
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(provider.ws).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(provider.ws).not.toBeNull();
+    }
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30001);
+    provider.ws.onclose({ code: 1011 });
+    await vi.advanceTimersByTimeAsync(1002);
+    expect(provider.wsconnected).toBe(true);
+    provider.ws.onclose({ code: 4001 });
+    expect(refreshAccessToken).toHaveBeenCalledOnce();
+  });
+
   it('스크럼 4409는 버전 확인만 깨우고 토큰 갱신·자동 재연결을 멈춘다', async () => {
     vi.useFakeTimers();
     const onIncompatible = vi.fn();
