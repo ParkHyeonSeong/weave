@@ -11,6 +11,36 @@
 // ⚠️ 이 파일의 본문은 i18n sweep 병합 스크립트가 재생성했다 — 키 순서는 기존 → 신규 순이며
 //    한 언어에 키를 추가하면 다른 언어에도 같은 키를 추가해야 한다(i18nCatalog.test.js parity).
 const en = {
+  serviceUpdate: {
+    moveUp: 'Move notice up',
+    moveDown: 'Move notice down',
+    unconfirmed: 'We couldn’t confirm your edits yet. We’ll continue when you reconnect.',
+    title: 'Updating Weave',
+    required: 'Scrum needs an update',
+    paused: 'Update paused',
+    checking: 'Checking that your latest changes reached the server.',
+    ready: 'This page will reopen shortly.',
+    waiting: 'We’ll check again when the new version is ready.',
+    draft: 'We’ll update when you finish writing.',
+    comment: 'We’ll update when you finish your comment.',
+    chat: 'You have an unsent message.',
+    editing: 'We’ll update when you finish editing.',
+    saving: 'We’ll update once your changes are saved.',
+    failed: 'Some changes couldn’t be saved. Please try saving again.',
+    upload: 'We’ll check again when your upload finishes.',
+    manual: 'Save your work and refresh this page to update.',
+    retry: 'Couldn’t reopen this page automatically. Check your work and try again.',
+    copy: 'Some edits are unconfirmed. Copy anything you need from the board and retrospective. Reopening will discard unsent edits.',
+    copied: 'I’ve copied my edits. Reopen',
+    showDraft: 'View draft',
+    openScrum: 'Reopening your Scrum board',
+    open: 'Reopening your page',
+    return: 'You can continue in the new version.',
+    check: 'Check edits',
+    prepare: 'Prepare',
+    reopen: 'Reopen',
+    done: 'Weave is up to date',
+  },
   common: {
     copyMarkdown: {
       copied: 'Copied as Markdown',

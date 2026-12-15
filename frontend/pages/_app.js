@@ -13,6 +13,7 @@ import {
 import Layout from '@/components/Layout/Layout';
 import ErrorBoundary from '@/components/Layout/ErrorBoundary';
 import Toast from '@/components/Layout/Toast';
+import ServiceUpdate from '@/components/Layout/ServiceUpdate';
 import { UiPrefsProvider } from '@/library/UiPrefsContext';
 import { ThemeProvider, ThemeServerSync } from '@/library/theme';
 import { LocaleProvider, LocaleServerSync } from '@/library/locale';
@@ -106,6 +107,7 @@ import "@/styles/components/branch/taskIssueDetail.scss";
 import "@/styles/components/branch/createIssuePage.scss";
 import "@/styles/components/myTasks/myTasks.scss";
 import "@/styles/components/layout/toast.scss";
+import "@/styles/components/layout/serviceUpdate.scss";
 import "@/styles/components/home/ai-chat.scss";
 import "@/styles/components/home/shared/home-shared.scss";
 import "@/styles/components/branch/epicFlow.scss";
@@ -240,6 +242,11 @@ export default function App({ Component, pageProps }) {
     <ThemeProvider>
       <LocaleProvider>
         <WorkspaceSettingsProvider>
+          <ServiceUpdate
+            router={router}
+            enabled={appReady && router.isReady && hasSession && !PUBLIC_PATHS.includes(router.pathname)
+              && !['/404', '/500', '/_error'].includes(router.pathname)}
+          />
           {appReady && (
             <ErrorBoundary>
               <LightboxProvider>

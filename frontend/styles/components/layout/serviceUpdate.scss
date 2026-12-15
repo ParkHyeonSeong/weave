@@ -1,0 +1,131 @@
+@use '../../variables' as *;
+
+.ServiceUpdate {
+  background: $color-bg;
+  color: $color-text;
+  border: 1px solid $color-border;
+  box-shadow: $shadow-lg;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+
+  h2 { font-size: 16px; line-height: 1.35; font-weight: 700; letter-spacing: -.022em; }
+  p { font-size: 13.5px; line-height: 1.5; color: $color-text-secondary; margin-top: 4px; }
+  button {
+    margin-top: 12px;
+    background: $color-primary-subtle;
+    color: $color-primary-hover;
+    padding: 7px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    &:hover { background: $color-surface-hover; }
+  }
+
+  &--banner {
+    position: fixed;
+    bottom: max(48px, env(safe-area-inset-bottom));
+    right: 24px;
+    z-index: 9998;
+    display: grid;
+    align-items: center;
+    grid-template-columns: 36px 1fr;
+    gap: 0 15px;
+    width: min(352px, calc(100% - 32px));
+    max-height: calc(100dvh - 64px);
+    overflow: auto;
+    padding: 21px 22px 20px;
+    border-radius: 13px;
+
+    > svg { justify-self: center; }
+    .ServiceUpdate__Steps { grid-column: 1 / -1; margin-top: 17px; font-size: 0; }
+    .ServiceUpdate__Steps span::before { margin-bottom: 0; }
+    @media (max-width: 660px) {
+      inset-inline: 0;
+      margin-inline: auto;
+      padding: 18px;
+      width: min(380px, calc(100% - 28px));
+    }
+  }
+
+  &--banner.is-running { pointer-events: none; }
+  &--banner.is-held { padding-right: 42px; }
+  &--banner.is-raised { top: calc(58px + env(safe-area-inset-top)); bottom: auto; }
+  button.ServiceUpdate__Move {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: $color-text-secondary;
+    &:hover { background: $color-surface-hover; }
+  }
+
+  &--modal {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    text-align: center;
+    width: min(428px, calc(100% - 36px));
+    padding: 34px 32px 29px;
+    border-radius: 17px;
+    &::backdrop { background: var(--color-backdrop); backdrop-filter: blur(2.6px); }
+    h2 { font-size: 22px; }
+    p { margin-top: 7px; font-size: 14px; }
+    .ServiceUpdate__Mark { width: 45px; margin: 0 auto 18px; }
+  }
+  &__Mark { display: block; width: 36px; }
+  &__Trace { stroke: $color-primary; stroke-dasharray: 42 90; }
+  &__Steps {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    font-size: 12.5px;
+    margin-top: 27px;
+    color: $color-text-secondary;
+    span::before {
+      display: block;
+      content: '';
+      height: 4px;
+      margin-bottom: 9px;
+      background: $color-border;
+      border-radius: 3px;
+    }
+    .is-active::before { background: $color-primary; }
+  }
+}
+
+// 메신저의 입력창과 전송 버튼을 비워 둔다.
+body:has(.Layout__Body > .Messenger) .ServiceUpdate--banner {
+  right: auto;
+  left: 24px;
+  @media (max-width: 768px) {
+    inset-inline: 0;
+    margin-inline: auto;
+  }
+}
+
+body:has(.ServiceUpdate--banner) .Toast__Container { bottom: auto; top: 60px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ServiceUpdate--banner.is-running { animation: updateBannerHop 4s .3s infinite; }
+  .ServiceUpdate__Trace { animation: updateTrace 1.8s linear infinite; }
+}
+
+@keyframes updateBannerHop {
+  0%, 10%, 18% { transform: translateY(0); animation-timing-function: cubic-bezier(.33,.66,.67,1); }
+  5% { transform: translateY(-7px); }
+  14% { transform: translateY(-5px); }
+  21% { transform: translateY(-3px); }
+  5%, 14%, 21% { animation-timing-function: cubic-bezier(.33,0,.67,.34); }
+  24%, 100% { transform: translateY(0); }
+}
+
+@keyframes updateTrace {
+  from { stroke-dashoffset: 38; }
+  to { stroke-dashoffset: -94; }
+}
