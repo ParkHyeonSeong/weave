@@ -14,6 +14,16 @@ import { BookmarkPasteExtension } from '@/components/Canvas/extensions/BookmarkP
 import { RefPasteRefreshExtension } from '@/components/Canvas/extensions/RefPasteRefreshExtension';
 import { mathExtensions } from '@/components/Canvas/extensions/mathExtensions';
 import { createMarkdownPastePlugin } from '@/components/Canvas/extensions/MarkdownPastePlugin';
+import { isScrumBlocked } from '@/library/scrumUpdate';
+
+// y-prosemirror의 실행 취소는 ProseMirror 트랜잭션 검사보다 먼저 Y.Doc을 직접 바꾼다.
+const ScrumUndoRedo = YUndoRedo.extend({
+  addCommands() {
+    const { undo, redo } = this.parent();
+    const guarded = (command) => () => (props) => props.editor.isEditable && !isScrumBlocked() && command()(props);
+    return { undo: guarded(undo), redo: guarded(redo) };
+  },
+});
 
 export function buildScrumCellExtensions({ placeholder, members } = {}) {
   return [
@@ -27,7 +37,7 @@ export function buildScrumCellExtensions({ placeholder, members } = {}) {
       autolink: false, // 기존 제품 동작 보존(스크럼 셀은 자동링크 없음) — inclusive는 이제 옵션과 무관
       HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' },
     }),
-    YUndoRedo, // undoRedo:false로 사라진 undo/redo 명령·Mod-z 키맵을 Yjs 인지 방식으로 복원
+    ScrumUndoRedo,
     Placeholder.configure({ placeholder: placeholder || '' }),
     ...checklistExtensions({ nested: false }),
     TaskRefNode,

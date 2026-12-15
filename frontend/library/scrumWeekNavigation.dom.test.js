@@ -19,9 +19,13 @@ vi.mock('@/hooks/useDateFormat', () => {
 });
 vi.mock('@/library/useScrumWeekCollab', () => ({ default: env.collab }));
 vi.mock('@/library/useCollabSynced', () => ({ default: () => true }));
-vi.mock('@/components/Scrum/ScrumDayView', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/ScrumDayView', () => ({
+  default: () => env.loadingCell ? <div className="ScrumCell--loading" /> : null,
+}));
 vi.mock('@/components/Scrum/ScrumWeekGrid', () => ({ default: () => null }));
-vi.mock('@/components/Scrum/RetroView', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/RetroView', () => ({
+  default: ({ onSynced }) => <button data-synced onClick={() => onSynced(true)}>sync</button>,
+}));
 vi.mock('@/components/Scrum/ScrumMembersModal', () => ({ default: () => null }));
 vi.mock('@/components/Scrum/ScrumPresence', () => ({ default: () => null }));
 vi.mock('@/components/shared/CollabStatusBadge', () => ({ default: () => null }));
@@ -32,6 +36,9 @@ vi.mock('@/components/shared/RefPanelHost', () => {
 vi.mock('@/components/common/DatePicker', () => ({ default: ({ trigger }) => trigger }));
 vi.mock('@/components/common/NavLink', () => ({ default: ({ children }) => <span>{children}</span> }));
 import ScrumBoardView from '@/components/Scrum/ScrumBoardView';
+import { saveUpdateResume } from './updateResume';
+import { getScrumPosition } from './scrumPosition';
+vi.mock('./updateVersion', () => ({ readTabVersion: () => ({ buildId: 'b' }) }));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root, node, doc;
@@ -43,6 +50,7 @@ const click = async (label) => {
 const selectedDate = () => node.querySelector('.ScrumDaySelector__Day[aria-pressed="true"] .ScrumDaySelector__Date')?.textContent;
 beforeEach(() => {
   env.today = '2026-11-10';
+  env.loadingCell = false;
   sessionStorage.setItem('profile', JSON.stringify({ user_id: 7, username: 'Me' }));
   doc = new Y.Doc();
   env.collab.mockReset().mockReturnValue({ ydoc: doc, connectedUsers: [] });
@@ -54,6 +62,63 @@ beforeEach(() => {
   root = createRoot(node);
 });
 afterEach(() => { act(() => root.unmount()); doc.destroy(); node.remove(); sessionStorage.clear(); });
+
+it('업데이트 뒤 현재 주를 생성하지 않고 지난주 수요일과 스크롤 위치를 복원한다', async () => {
+  const position = { boardId: 1, date: '2026-11-04', day: 2, tab: 'board', view: 'day', retroView: 'topic', top: 186, left: 8 };
+  saveUpdateResume('a', 'b', 7, position);
+  act(() => root.render(<ScrumBoardView />));
+  await settle();
+  expect(env.get.mock.calls.map(([url]) => url)).not.toContain('/scrum/1/weeks/2026/46');
+  expect(selectedDate()).toBe('2026-11-04');
+  expect(getScrumPosition()).toMatchObject({ ...position, ready: true });
+  const scroller = node.querySelector('.ScrumBoard__BodyMain');
+  scroller.scrollTop = 311;
+  expect(getScrumPosition().top).toBe(311);
+  await click('scrum.board.nextWeek');
+  expect(selectedDate()).toBe('2026-11-09');
+});
+
+it('팀원 본문 로딩이 끝난 뒤에만 스크롤을 복원한다', async () => {
+  env.loadingCell = true;
+  saveUpdateResume('a', 'b', 7, { boardId: 1, date: '2026-11-04', day: 2, tab: 'board', view: 'day', retroView: 'topic', top: 920, left: 0 });
+  act(() => root.render(<ScrumBoardView />));
+  await settle();
+  expect(getScrumPosition()).toMatchObject({ ready: false, top: 0 });
+  node.querySelector('.ScrumCell--loading').className = 'ScrumCell';
+  await settle();
+  expect(getScrumPosition()).toMatchObject({ ready: true, top: 920 });
+});
+
+it('회고 보기와 조회 날짜를 업데이트 이전 상태로 연다', async () => {
+  const get = env.get.getMockImplementation();
+  env.get.mockImplementation(async url => url.includes('/retros/period')
+    ? { data: { status: true, retro: { retro_id: 2, period_start: '2026-11-02', period_end: '2026-11-06' } } }
+    : get(url));
+  saveUpdateResume('a', 'b', 7, { boardId: 1, date: '2026-11-04', day: 2, tab: 'retro', view: 'week', retroView: 'person', top: 0, left: 0 });
+  act(() => root.render(<ScrumBoardView />));
+  await settle();
+  expect(env.get.mock.calls.map(([url]) => url)).toContain('/scrum/1/retros/period?date=2026-11-04');
+  expect(getScrumPosition()).toMatchObject({ tab: 'retro', retroView: 'person', view: 'week', ready: false });
+  act(() => node.querySelector('[data-synced]').click());
+  expect(getScrumPosition().ready).toBe(true);
+});
+
+it('일요일에 열어 둔 기본 주가 월요일에 다시 렌더돼도 화면에서 보던 주를 저장한다', async () => {
+  env.today = '2026-12-13';
+  act(() => root.render(<ScrumBoardView />));
+  await settle();
+  act(() => node.querySelectorAll('.ScrumDaySelector__Day')[2].click());
+  env.today = '2026-12-14';
+  act(() => root.render(<ScrumBoardView />));
+  expect(selectedDate()).toBe('2026-12-09');
+  const position = getScrumPosition();
+  expect(saveUpdateResume('a', 'b', 7, position)).toBe(true);
+  act(() => root.unmount());
+  root = createRoot(node);
+  act(() => root.render(<ScrumBoardView />));
+  await settle();
+  expect(selectedDate()).toBe('2026-12-09');
+});
 
 it('월요일에서 이전 주는 금요일, 다음 주로 돌아오면 월요일을 고른다', async () => {
   act(() => root.render(<ScrumBoardView />));

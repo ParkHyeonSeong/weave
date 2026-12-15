@@ -64,6 +64,7 @@ function renderCell(props = {}) {
         focused={false}
         onFocus={onFocus}
         dayName="수요일"
+        synced
         {...props}
       />,
     );
@@ -106,6 +107,14 @@ afterEach(() => {
 });
 
 describe('ScrumWeekCell', () => {
+  it('넓혀 둔 칸도 첫 동기화 전에는 읽기 전용이다', () => {
+    renderCell({ focused: true, synced: false });
+    const before = cell();
+    expect(before.dataset.editable).toBe('false');
+    renderCell({ focused: true });
+    expect(cell()).toBe(before);
+    expect(cell().dataset.editable).toBe('true');
+  });
   it('넓게 보는 칸은 편집 칸 그대로 — 요약 모양·더 보기 없음, 눌러도 넓히지 않는다', () => {
     renderCell({ focused: true });
     expect(cell().dataset.editable).toBe('true');

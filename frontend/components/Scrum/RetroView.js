@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleAlert, CircleCheck, Clock, Lightbulb, ThumbsUp } from 'lucide-react';
 import useScrumRetroCollab from '@/library/useScrumRetroCollab';
@@ -31,7 +31,7 @@ const NO_KEYS = new Set();
 // 멤버 목록은 보드뷰가 본인을 맨 위로 정렬해 넘기므로 그 순서가 곧 블록 순서다.
 // 블록은 사람 id를 key로 그린다 — 다른 사람 블록이 생기고 없어져도 내 편집기는 다시 만들어지지 않는다.
 // synced: 회고 문서의 첫 동기화 — 그 전에는 쓴 사람 수를 자리만 지키며 숨기고(.is-pending·aria-hidden — 열 머리 높이·
-// 제목 줄바꿈이 동기화 때 바뀌지 않게), '아직 안 쓴 사람'은 그리지 않는다(블록·편집기는 그대로).
+// 제목 줄바꿈이 동기화 때 바뀌지 않게), '아직 안 쓴 사람'은 그리지 않는다. 칸은 읽기 전용으로 둔다.
 function RetroTopicColumn({ col, label, Icon, ydoc, members, meId, written, pinned, onTouch, synced }) {
   const { t } = useTranslation();
   const idBase = useId();
@@ -69,7 +69,7 @@ function RetroTopicColumn({ col, label, Icon, ydoc, members, meId, written, pinn
                 <span className="RetroTopic__Name" id={nameId}>{m.username}</span>
                 {isMe && <em className="RetroTopic__You">{t('scrum.you')}</em>}
               </div>
-              <ScrumCell ydoc={ydoc} fragmentKey={key} placeholder="" members={members} />
+              <ScrumCell ydoc={ydoc} fragmentKey={key} placeholder="" members={members} editable={synced} />
             </article>
           );
         })}
@@ -116,7 +116,7 @@ function RetroPersonCard({ member, isMe, wrote, synced, ydoc, members }) {
         {COLS.map(({ col, label }) => (
           <section key={col} className={`RetroPerson__Pane RetroPerson__Pane--${col}`}>
             <span className="RetroPerson__PaneLabel">{t(label)}</span>
-            <ScrumCell ydoc={ydoc} fragmentKey={retroCellKey(member.user_id, col)} placeholder="" members={members} />
+            <ScrumCell ydoc={ydoc} fragmentKey={retroCellKey(member.user_id, col)} placeholder="" members={members} editable={synced} />
           </section>
         ))}
       </div>
@@ -130,7 +130,8 @@ function RetroPersonCard({ member, isMe, wrote, synced, ydoc, members }) {
 // 머리에 마감(현재 회고일 때만)과 누가 썼는지를 둔다.
 // memo: 보드뷰는 주간 문서 접속자(presence)가 바뀔 때마다 다시 그려지므로, props(전부 원시값·안정값)가 같으면
 // 여기서 멈춘다. 회고 문서 변경은 useYDocRevision이 직접 받는다.
-function RetroView({ boardId, members = [], retro = null, manual = false, view = 'topic', meId = null, isCurrent = false }) {
+function RetroView({ boardId, members = [], retro = null, manual = false, view = 'topic', meId = null, isCurrent = false,
+  hidden = false, onSynced, onPending }) {
   const { t } = useTranslation();
   // 공용 기간(회고 마감)은 workspace 날짜로만 — 설정 확정 전 today()는 null이라 마감 칩을 숨긴다(fail-closed)
   const { today, formatDateOnly, formatDateOnlyRange } = useWorkspaceDateFormat();
@@ -141,9 +142,15 @@ function RetroView({ boardId, members = [], retro = null, manual = false, view =
   const { ydoc, provider, connection, pending } = useScrumRetroCollab(boardId, retro?.retro_id, user);
   const revision = useYDocRevision(ydoc);
   // 회고 문서의 첫 동기화. 그 전의 빈 문서로 누가 썼는지(작성 현황·열 머리 수·아직 안 쓴 사람·작성함/작성 전)를
-  // 말하지 않는다 — 기다리는 동안은 CollabStatusBadge가 '연결 중'을 알린다. 칸 편집기는 그대로 둔다.
+  // 말하지 않는다 — 기다리는 동안은 CollabStatusBadge가 '연결 중'을 알린다.
   // 요약 줄·열 머리 수는 자리를 지킨 채 숨긴다(.is-pending = visibility:hidden, aria-hidden) — 동기화 때 머리가 밀리지 않게.
   const synced = useCollabSynced(provider);
+  useEffect(() => { onSynced?.(synced); }, [onSynced, synced]);
+  useEffect(() => { onPending?.(pending); }, [onPending, pending]);
+  useEffect(() => () => {
+    onSynced?.(false);
+    onPending?.(false);
+  }, [onSynced, onPending]);
 
   // 사람마다 세 칸의 작성 여부(백엔드 cell_has_content와 같은 기준). 머리의 작성 현황·열 머리 수·안 쓴 사람이 모두 여기서 나온다.
   // revision: 문서 변경 신호, synced: 첫 동기화 — 둘 다 값 자체는 쓰지 않는다. synced가 없으면 동기화로 다시 그릴 때
@@ -161,6 +168,7 @@ function RetroView({ boardId, members = [], retro = null, manual = false, view =
     return keys.has(key) ? prev : { doc: ydoc, keys: new Set(keys).add(key) };
   }), [ydoc]);
 
+  if (hidden) return null;
   if (manual) return <div className="RetroView__Empty">{t('scrum.retro.manualNotice')}</div>;
   if (!retro || !ydoc) return <div className="RetroView__Loading">{t('scrum.retro.loading')}</div>;
 

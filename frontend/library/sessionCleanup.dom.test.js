@@ -30,6 +30,8 @@ function seedSession() {
   localStorage.setItem(THEME_STORAGE_KEY, 'dark');
   sessionStorage.setItem('profile', JSON.stringify({ user_id: 1 }));
   sessionStorage.setItem('avatar_url', 'x.png');
+  sessionStorage.setItem('weave:update-attempt', 'attempt');
+  sessionStorage.setItem('weave:update-resume', 'resume');
   sessionStorage.setItem(WORKSPACE_SETTINGS_KEY, JSON.stringify({ initialized: true }));
 }
 
@@ -50,6 +52,8 @@ afterEach(() => { if (activeRoot) { act(() => activeRoot.unmount()); activeRoot 
 describe('clearClientSession — 이전 계정의 흔적을 지운다', () => {
   it('profile·avatar_url·theme mirror를 지운다', () => {
     clearClientSession();
+    expect(sessionStorage.getItem('weave:update-attempt')).toBeNull();
+    expect(sessionStorage.getItem('weave:update-resume')).toBeNull();
     expect(sessionStorage.getItem('profile')).toBeNull();
     expect(sessionStorage.getItem('avatar_url')).toBeNull();
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();

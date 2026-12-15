@@ -16,6 +16,7 @@ vi.mock('y-websocket', () => ({ WebsocketProvider: class {
   on(event, callback) { this.handlers.set(event, callback); }
   off(event) { this.handlers.delete(event); }
   connect() {}
+  disconnect() { this.closed = true; }
   destroy() { this.closed = true; }
   // 금요일(4) 내 할 일 칸, recapText가 있으면 리캡(gap) 칸에도 문단 하나를 쓴 뒤 동기화를 알린다
   sync(text, recapText) {
@@ -29,6 +30,8 @@ vi.mock('y-websocket', () => ({ WebsocketProvider: class {
   }
 } }));
 import useScrumPreviousFriday, { readPreviousFriday } from './useScrumPreviousFriday';
+import { scrumSchemaVersion } from './scrumSchema.json';
+import { blockScrum, unblockScrum } from './scrumUpdate';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -40,7 +43,26 @@ beforeEach(() => {
   network.get.mockReset().mockResolvedValue({ data: { status: true, week: { week_id: 53 } } });
   node = document.createElement('div'); document.body.appendChild(node); root = createRoot(node);
 });
-afterEach(() => { act(() => root.unmount()); node.remove(); vi.useRealTimers(); });
+afterEach(() => { act(() => root.unmount()); node.remove(); unblockScrum(); vi.useRealTimers(); });
+
+it('형식 거절 시 읽기 전용 금요일 연결도 닫고, 복구 전까지 다시 열지 않는다', async () => {
+  render();
+  await settle();
+  const previous = network.providers[0];
+  act(() => blockScrum());
+  await settle();
+  expect(previous.closed).toBe(true);
+  expect(result.status).toBe('idle');
+  act(() => result.retry());
+  await settle();
+  expect(network.providers).toHaveLength(1);
+  act(() => unblockScrum());
+  await settle();
+  expect(network.providers).toHaveLength(2);
+  act(() => network.providers[1].sync('형식 복구'));
+  await settle();
+  expect(JSON.stringify(result.doc)).toContain('형식 복구');
+});
 
 it('연초 월요일은 이전 ISO 연도의 금요일을 동기화한 뒤 서식 문서로 읽는다', async () => {
   const reading = readPreviousFriday(1, '2027-01-04', 7, new AbortController().signal);
@@ -48,6 +70,7 @@ it('연초 월요일은 이전 ISO 연도의 금요일을 동기화한 뒤 서�
   expect(network.get.mock.calls[0][0]).toBe('/scrum/1/weeks/2026/53');
   const provider = network.providers[0];
   expect(provider.room).toBe('53');
+  expect(provider.options).toMatchObject({ disableBc: true, params: { scrumSchemaVersion: String(scrumSchemaVersion) } });
   provider.sync('금요일 할 일', '금요일 리캡');
   const source = await reading;
   expect(source.date).toBe('2027-01-01');

@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { yXmlFragmentToProsemirrorJSON } from 'y-prosemirror';
 import { axios, getWsBaseURL } from '@/library/_axios';
-import { attachWsTokenRefresh } from '@/library/wsTokenRefresh';
+import { connectScrum, isScrumBlocked, scrumSocketOptions, useScrumBlocked } from '@/library/scrumUpdate';
 import { addWeeks, isoWeekOfDateOnly, weekDates } from '@/library/isoWeek';
 import { weekCellKey } from '@/library/scrumCellContent';
 
@@ -17,16 +17,17 @@ function previousFridayOf(monday) {
 // 기존 주간 연결로 금요일 내 할 일(doc)·리캡(recapDoc) 원본을 읽고 바로 닫는다. 편집기·접속자 표시·브로드캐스트 채널은 만들지 않는다.
 // 평문 cells API는 체크박스·태스크 칩·서식을 보존하지 못하므로 Yjs 문서에서 JSON을 읽는다.
 export async function readPreviousFriday(boardId, monday, userId, signal) {
+  if (isScrumBlocked()) throw new Error('Incompatible Scrum schema');
   const previous = previousFridayOf(monday);
   const res = await axios.get(`/scrum/${boardId}/weeks/${previous.isoYear}/${previous.isoWeek}`, { signal, timeout: 15000 });
   if (!res.data.status || !res.data.week) throw new Error('Previous week unavailable');
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (isScrumBlocked()) throw new Error('Incompatible Scrum schema');
 
   return new Promise((resolve, reject) => {
     const doc = new Y.Doc();
-    const provider = new WebsocketProvider(`${getWsBaseURL()}/api/ws/scrum/${boardId}/weeks`, String(res.data.week.week_id), doc, { connect: false, disableBc: true });
+    const provider = new WebsocketProvider(`${getWsBaseURL()}/api/ws/scrum/${boardId}/weeks`, String(res.data.week.week_id), doc, scrumSocketOptions);
     provider.awareness.setLocalState(null);
-    const detachRefresh = attachWsTokenRefresh(provider);
     let finished = false;
     const finish = (error) => {
       if (finished) return;
@@ -42,7 +43,7 @@ export async function readPreviousFriday(boardId, monday, userId, signal) {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       provider.off('sync', onSync);
-      detachRefresh();
+      detach();
       provider.destroy();
       doc.destroy();
       if (error) reject(error);
@@ -53,7 +54,7 @@ export async function readPreviousFriday(boardId, monday, userId, signal) {
     const timer = setTimeout(() => finish(new Error('Previous week sync timed out')), 15000);
     provider.on('sync', onSync);
     signal.addEventListener('abort', onAbort, { once: true });
-    provider.connect();
+    const detach = connectScrum(provider, { onBlocked: () => finish(new Error('Incompatible Scrum schema')) });
   });
 }
 
@@ -63,7 +64,8 @@ export default function useScrumPreviousFriday({ boardId, monday, userId, enable
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const key = `${boardId}:${monday}:${userId}:${attempt}`;
-  const active = enabled && !!boardId && !!userId && !!monday;
+  const blocked = useScrumBlocked();
+  const active = !blocked && enabled && !!boardId && !!userId && !!monday;
 
   useEffect(() => {
     if (!active) { setResult(null); return undefined; }

@@ -40,16 +40,28 @@ class TwiceExpiringSocket {    // 처음 두 소켓이 열린 뒤 4002로 닫힌
 let cleanup = null;
 afterEach(() => { cleanup?.(); cleanup = null; created = 0; vi.useRealTimers(); refreshAccessToken.mockReset(); });
 
-function start(Socket) {
+function start(Socket, onIncompatible) {
   const doc = new Y.Doc();
   const provider = new WebsocketProvider('ws://test', 'room', doc, { WebSocketPolyfill: Socket, disableBc: true, connect: false });
-  const detach = attachWsTokenRefresh(provider);
+  const detach = attachWsTokenRefresh(provider, onIncompatible);
   provider.connect();
   cleanup = () => { detach(); provider.destroy(); doc.destroy(); };
   return provider;
 }
 
 describe('attachWsTokenRefresh 재연결 간격', () => {
+  it('스크럼 4409는 버전 확인만 깨우고 토큰 갱신·자동 재연결을 멈춘다', async () => {
+    vi.useFakeTimers();
+    const onIncompatible = vi.fn();
+    const provider = start(ExpiringSocket, onIncompatible);
+    await vi.advanceTimersByTimeAsync(2);
+    provider.ws.onclose({ code: 4409 });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onIncompatible).toHaveBeenCalledTimes(1);
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(provider.shouldConnect).toBe(false);
+    expect(created).toBe(1);
+  });
   it.each([
     ['서버가 내려가 갱신도 실패', () => Promise.reject(new Error('Network Error'))],
     ['서버는 살아 있고 입장만 거절(갱신은 성공 또는 쿨다운)', () => Promise.resolve()],

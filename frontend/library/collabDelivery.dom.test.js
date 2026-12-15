@@ -3,9 +3,21 @@
 // ._handle_sync)와 같은 순서로 답하는 가짜 소켓으로 확인한다. 핵심 사실: 'sync'(true)는 서버 문서를 받았다는 뜻일
 // 뿐이다. 끊긴 동안의 편집은 그 뒤 서버 step 1에 대한 답으로 전송되고, 확인용 step 1의 답을 받아야 서버 적용이 확인된다.
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { attachCollabDelivery, collabStatusKey, encodeSyncStep1 } from '@/library/collabDelivery';
+import * as scrum from '@/library/scrumUpdate';
+import { refreshAccessToken } from '@/library/_axios';
+import useScrumWeekCollab from './useScrumWeekCollab';
+import useScrumRetroCollab from './useScrumRetroCollab';
+import useCollabSynced from './useCollabSynced';
+import { scrumSchemaVersion } from './scrumSchema.json';
+
+vi.mock('@/library/_axios', () => ({ refreshAccessToken: vi.fn(), getWsBaseURL: () => 'ws://test' }));
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function readVarUint(b, o) {
   let r = 0; let s = 0;
@@ -29,7 +41,7 @@ class FakeSocket extends EventTarget {
   fire(type, props = {}) { const ev = Object.assign(new Event(type), props); this[`on${type}`]?.(ev); this.dispatchEvent(ev); }
   open() { this.readyState = 1; this.fire('open'); }
   receive(bytes) { this.fire('message', { data: bytes.slice().buffer }); }
-  drop() { this.readyState = 3; this.fire('close', { code: 1006 }); }
+  drop(code = 1006) { this.readyState = 3; this.fire('close', { code }); }
   takeSync() { const out = this.sent.filter((b) => b[0] === 0); this.sent = []; return out; }   // awareness(1)는 버린다
 }
 // 서버가 그 소켓에서 받은 메시지를 순서대로 처리: step 1 → step 2 다음 step 1로 답, step 2·update → 적용
@@ -44,16 +56,215 @@ function serverProcess(serverDoc, sock) {
 const unloadBlocked = () => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; };
 
 let cleanups = [];
-afterEach(() => { cleanups.forEach((f) => f()); cleanups = []; sockets = []; vi.useRealTimers(); });
+afterEach(() => {
+  cleanups.forEach((f) => f()); cleanups = []; sockets = [];
+  scrum.unblockScrum();
+  refreshAccessToken.mockReset();
+  vi.useRealTimers();
+});
 
-function setup({ connect = false } = {}) {
+function setup({ connect = false, isScrum = false } = {}) {
   const doc = new Y.Doc();
   const provider = new WebsocketProvider('ws://test', 'room', doc, { WebSocketPolyfill: FakeSocket, disableBc: true, connect });
   const states = [];
-  const detach = attachCollabDelivery(provider, doc, (s) => states.push(s));
+  const onChange = (s) => states.push(s);
+  const detach = isScrum ? scrum.connectScrum(provider, { onChange }) : attachCollabDelivery(provider, doc, onChange);
   cleanups.push(() => { detach(); provider.destroy(); doc.destroy(); });
   return { doc, provider, detach, states, last: () => states[states.length - 1], sock: () => sockets[sockets.length - 1] };
 }
+
+function openScrum() {
+  const snapshot = setup({ isScrum: true });
+  const server = new Y.Doc();
+  const socket = snapshot.provider.ws;
+  socket.open();
+  serverProcess(server, socket);
+  serverProcess(server, socket);
+  cleanups.push(() => server.destroy());
+  return { ...snapshot, server, socket, content: snapshot.doc.getText('t') };
+}
+
+describe('스크럼 자동 업데이트 전 확인', () => {
+  it('주간·회고 실제 훅은 탭 간 채널을 쓰지 않고, 문서를 바꾸면 첫 동기화부터 다시 확인한다', () => {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    const root = createRoot(document.createElement('div'));
+    const user = { user_id: 3, username: '테스트' };
+    const server = new Y.Doc();
+    cleanups.push(() => { act(() => root.unmount()); server.destroy(); vi.unstubAllGlobals(); });
+    let week, retro, synced;
+    function Probe({ id }) {
+      week = useScrumWeekCollab(7, id, user);
+      retro = useScrumRetroCollab(7, id, user);
+      synced = [useCollabSynced(week.provider), useCollabSynced(retro.provider)];
+      return null;
+    }
+    act(() => root.render(<Probe id={1} />));
+    expect(synced).toEqual([false, false]);
+    for (const [document, kind] of [[week, 'weeks'], [retro, 'retros']]) {
+      const { provider } = document;
+      expect(provider.url).toBe(`ws://test/api/ws/scrum/7/${kind}/1?scrumSchemaVersion=${scrumSchemaVersion}`);
+      expect(provider.disableBc).toBe(true);
+      expect(provider.bcconnected).toBe(false);
+      act(() => {
+        provider.ws.open();
+        serverProcess(server, provider.ws);
+      });
+    }
+    expect(synced).toEqual([true, true]);
+    const original = week.ydoc;
+    act(() => {
+      week.ydoc.getText('t').insert(0, '원문');
+      scrum.blockScrum();
+    });
+    expect(week.provider.ws).toBeNull();
+    expect(retro.provider.ws).toBeNull();
+    expect(week.ydoc).toBe(original);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    act(() => scrum.unblockScrum());
+    expect(week.ydoc).toBe(original);
+    act(() => {
+      week.provider.ws.open();
+      serverProcess(server, week.provider.ws);
+      serverProcess(server, week.provider.ws);
+    });
+    expect(server.getText('t').toString()).toBe('원문');
+    expect(scrum.hasUnconfirmedScrum()).toBe(false);
+    act(() => root.render(<Probe id={2} />));
+    expect(synced).toEqual([false, false]);
+    expect(week.ydoc).not.toBe(original);
+  });
+
+  it.each(['입력', '삭제'])('열린 소켓에서 마지막 %s 직후 끊기면 보류하고 재연결한 소켓의 확인을 기다린다', async (action) => {
+    vi.useFakeTimers();
+    const { content, server, socket, provider } = openScrum();
+    content.insert(0, '가');
+    if (action === '삭제') {
+      const initial = scrum.confirmScrumForUpdate();
+      serverProcess(server, socket);
+      expect(await initial).toBe(true);
+      content.delete(0, 1);
+    }
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    const confirming = scrum.confirmScrumForUpdate();
+    socket.drop();
+    expect(await confirming).toBe(false);
+    expect(unloadBlocked()).toBe(true);
+    expect(await scrum.confirmScrumForUpdate()).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    const next = provider.ws;
+    next.open();
+    serverProcess(server, next);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    const retry = scrum.confirmScrumForUpdate();
+    socket.receive(frame(0, Y.encodeStateVector(server)));
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    serverProcess(server, next);
+    expect(await retry).toBe(true);
+    expect(server.getText('t').toString()).toBe(action === '삭제' ? '' : '가');
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('입력 묶음당 한 번만 확인하고, 답을 기다리던 중 새로 쓴 글자는 다음 확인까지 남는다', async () => {
+    vi.useFakeTimers();
+    const { content, server, socket } = openScrum();
+    expect(await scrum.confirmScrumForUpdate()).toBe(true);
+    expect(socket.takeSync()).toEqual([]);
+    content.insert(0, '가');
+    content.insert(1, '나');
+    await vi.advanceTimersByTimeAsync(600);
+    const confirming = scrum.confirmScrumForUpdate();
+    expect(socket.sent.map((b) => b[1])).toEqual([2, 2, 0]);
+    content.insert(2, '다');
+    expect(await confirming).toBe(false);
+    serverProcess(server, socket);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    const retry = scrum.confirmScrumForUpdate();
+    expect(socket.sent.filter((b) => b[1] === 0)).toHaveLength(1);
+    serverProcess(server, socket);
+    expect(await retry).toBe(true);
+    expect(server.getText('t').toString()).toBe('가나다');
+  });
+
+  it('주간과 회고를 모두 확인한다. 한쪽 응답이 5초 넘게 늦으면 자동 전환을 멈춘다', async () => {
+    vi.useFakeTimers();
+    const week = openScrum();
+    const retro = openScrum();
+    const changed = vi.fn();
+    window.addEventListener('weave:update-safety', changed);
+    cleanups.push(() => window.removeEventListener('weave:update-safety', changed));
+    week.content.insert(0, '주간');
+    retro.content.insert(0, '회고');
+    expect(changed).toHaveBeenCalled();
+    const done = vi.fn();
+    const confirming = scrum.confirmScrumForUpdate().then(done);
+    serverProcess(week.server, week.socket);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await confirming;
+    expect(done).toHaveBeenCalledWith(false);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    expect(unloadBlocked()).toBe(true);
+    serverProcess(retro.server, retro.socket);
+    expect(await scrum.confirmScrumForUpdate()).toBe(true);
+    expect(unloadBlocked()).toBe(false);
+  });
+
+  it('다른 문서의 확인을 기다리던 중 이미 확인된 문서에 다시 쓰면 이번 전환을 멈춘다', async () => {
+    vi.useFakeTimers();
+    const week = openScrum();
+    const retro = openScrum();
+    week.content.insert(0, '주간');
+    retro.content.insert(0, '회고');
+    const confirming = scrum.confirmScrumForUpdate();
+    serverProcess(week.server, week.socket);
+    week.content.insert(2, ' 추가');
+    await vi.advanceTimersByTimeAsync(600);
+    serverProcess(week.server, week.socket);
+    serverProcess(retro.server, retro.socket);
+    expect(await confirming).toBe(false);
+    expect(await scrum.confirmScrumForUpdate()).toBe(true);
+  });
+
+  it('4409는 모든 연결과 대기 중 재시도를 끊고 현재 문서를 보존한다. 보관 후 동의는 한 번만 유효하다', async () => {
+    vi.useFakeTimers();
+    const week = openScrum();
+    const retro = openScrum();
+    const retrying = openScrum();
+    const denied = vi.fn();
+    window.addEventListener('weave:scrum-incompatible', denied);
+    cleanups.push(() => window.removeEventListener('weave:scrum-incompatible', denied));
+    retrying.socket.drop(4002);
+    await vi.advanceTimersByTimeAsync(1);
+    week.content.insert(0, '남은 글');
+    retro.content.insert(0, '회고');
+    const confirming = scrum.confirmScrumForUpdate();
+    retro.socket.drop(4409);
+    expect(scrum.isScrumBlocked()).toBe(true);
+    expect(await confirming).toBe(false);
+    expect(await scrum.confirmScrumForUpdate()).toBe(false);
+    expect(week.provider.ws).toBeNull();
+    expect(retro.provider.ws).toBeNull();
+    scrum.blockScrum();
+    expect(denied).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(sockets).toHaveLength(3);
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    const remote = new Y.Doc();
+    remote.getText('t').insert(0, '차단 뒤 도착');
+    week.socket.receive(frame(2, Y.encodeStateAsUpdate(remote)));
+    remote.destroy();
+    expect(week.content.toString()).toBe('남은 글');
+    expect(unloadBlocked()).toBe(true);
+    scrum.allowScrumReloadOnce();
+    expect(unloadBlocked()).toBe(false);
+    expect(unloadBlocked()).toBe(true);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    scrum.unblockScrum();
+    expect(sockets).toHaveLength(6);
+    expect(week.content.toString()).toBe('남은 글');
+  });
+});
 
 describe('y-websocket·서버 순서(추적기의 전제)', () => {
   it("재연결 뒤 'sync'(true)가 켜지는 순간 끊긴 동안의 편집은 아직 서버에 없다", () => {

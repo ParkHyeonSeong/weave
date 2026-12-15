@@ -11,6 +11,7 @@ import * as Y from 'yjs';
 import { yXmlFragmentToProsemirrorJSON } from 'y-prosemirror';
 import { fragmentHasContent } from '@/library/scrumCellContent';
 import { resolveTaskCategories } from '@/library/refHydration';
+import { blockScrum, unblockScrum } from '@/library/scrumUpdate';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -121,8 +122,49 @@ it('월요일에 지난주 금요일의 서식·미완료 항목을 가져오고
 
 afterEach(() => {
   act(() => { root.unmount(); });
+  unblockScrum();
   document.body.innerHTML = '';
   doc.destroy();
+});
+
+it('첫 동기화 뒤에만 편집을 열고, 호환성 거절 시 같은 문서의 선택·복사를 남기고 수정과 실행 취소를 막는다', async () => {
+  renderCard({ synced: false });
+  await settle();
+  const editor = planEditor();
+  expect(editor.isEditable).toBe(false);
+  renderCard();
+  act(() => { editor.commands.insertContent('마지막 입력'); });
+  act(() => blockScrum());
+  expect(planEditor()).toBe(editor);
+  expect(editor.isEditable).toBe(false);
+  act(() => {
+    editor.commands.undo();
+    editor.commands.insertContent('차단 후 입력');
+  });
+  expect(editor.getText()).toBe('마지막 입력');
+  const range = document.createRange();
+  range.selectNodeContents(editor.view.dom);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  expect(selection.toString()).toBe('마지막 입력');
+  act(() => unblockScrum());
+  expect(planEditor()).toBe(editor);
+  expect(editor.isEditable).toBe(true);
+});
+
+it('가져오기 도중 호환성이 거절되면 늦은 응답도 편집기에 쓰지 않는다', async () => {
+  write(doc, YESTERDAY, '어제 할 일');
+  let reply;
+  resolveTaskCategories.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  renderCard();
+  await settle();
+  act(() => button('scrum.carry.copyPlan').click());
+  act(() => blockScrum());
+  await act(async () => reply({ categoryById: {}, failed: false }));
+  expect(button('scrum.carry.copyPlan')).toBeUndefined();
+  expect(planEditor().getText()).toBe('');
+  expect(fragmentHasContent(doc.getXmlFragment(TODAY))).toBe(false);
 });
 
 it('오늘 내용을 지운 직후 가져온 것을 되돌리면 가져오기 직전의 빈 칸이 된다(지운 내용은 되살아나지 않는다)', async () => {

@@ -238,6 +238,18 @@ describe('회고 머리', () => {
 // 회고 문서는 방에 들어간 직후 비어 있다 — 서버 문서(첫 동기화)가 오기 전에는 누가 썼는지 말하지 않는다.
 // 칸 편집기는 그대로 두어, 동기화 뒤에도 같은 노드다(쓰던 내용·포커스 유지).
 describe('첫 동기화 전', () => {
+  it.each(['person', 'topic'])('%s의 새 회고는 동기화가 끝난 뒤에만 편집할 수 있다', (view) => {
+    const onSynced = vi.fn();
+    renderRetro({ view, onSynced });
+    expect(cell('1:keep').dataset.editable).toBe('true');
+    testProvider = makeProvider(false);
+    renderRetro({ view, onSynced, retro: { ...RETRO, retro_id: 10 } });
+    expect(onSynced).toHaveBeenLastCalledWith(false);
+    expect(cell('1:keep').dataset.editable).toBe('false');
+    act(() => testProvider.emitSync());
+    expect(onSynced).toHaveBeenLastCalledWith(true);
+    expect(cell('1:keep').dataset.editable).toBe('true');
+  });
   it('항목별: 작성 현황·열 머리 수·아직 안 쓴 사람을 말하지 않다가, 동기화되면 그 렌더에서 바로 맞게 보인다', () => {
     testProvider = makeProvider(false);
     renderRetro();
@@ -255,7 +267,7 @@ describe('첫 동기화 전', () => {
     expect(avatarNames(container.querySelector('.RetroView__RosterList'))).toEqual(['박현성', '이서연', '김도윤']);
     expect(container.querySelector('.RetroView__Face--faded')).toBeNull();
     const mine = cell('1:keep');
-    expect(mine).not.toBeNull();                                           // 내 블록(편집기)은 그대로 쓸 수 있다
+    expect(mine).not.toBeNull();                                           // 내 블록은 읽기 전용으로 자리를 지킨다
 
     // 서버 문서가 들어온 직후 sync — 문서 변경 신호(다음 프레임)보다 먼저 다시 그려져도 동기화 전에 센 값을 쓰지 않는다
     write(testDoc, '2:keep', '디자인 QA를 매일 짧게 돌려서 수정 비용이 줄었음');

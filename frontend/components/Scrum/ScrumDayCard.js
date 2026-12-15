@@ -8,6 +8,7 @@ import { cellHasContent, jsonHasContent, weekCellKey } from '@/library/scrumCell
 import { collectTaskIds, stripFinishedItems } from '@/library/scrumCarryOver';
 import { WEEKDAY_LONG_KEYS } from '@/library/scrumViewModel';
 import { hydrateEditor, resolveTaskCategories } from '@/library/refHydration';
+import { isScrumBlocked, useScrumBlocked } from '@/library/scrumUpdate';
 
 // 팀원 목록에서 이 카드로 스크롤할 때 쓰는 DOM id
 export const dayCardDomId = (userId) => `scrum-day-card-${userId}`;
@@ -61,10 +62,12 @@ async function readCarryOver(source) {
 // 카드 모양이 바뀌어도(둘 다 없음 → 하나만 → 둘 다) 편집기가 다시 마운트되지 않아
 // 실행 취소 기록·포커스가 남는다(스펙 §8). 한 줄 행(slim row)은 그 부모 밖에 둔다.
 // synced: 주간 문서의 첫 동기화. 그 전의 빈 문서로는 썼는지 말하지 않는다 — 작성 상태·'아직 작성 전이에요'·
-// 한 줄 행의 '없어요' 글자·가져오기 버튼을 숨기고, 칸과 '쓰기' 버튼은 그대로 둔다.
+// 한 줄 행의 '없어요' 글자·가져오기 버튼을 숨기고, 칸과 '쓰기' 버튼은 비활성화한다.
 export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open, onToggle, synced, previousFriday }) {
   const { t } = useTranslation();
   const nameId = useId();
+  const blocked = useScrumBlocked();
+  const editable = synced && !blocked;
   const userId = member.user_id;
   const planKey = weekCellKey(userId, dayIdx, 'plan');
   const recapKey = weekCellKey(userId, dayIdx, 'gap');
@@ -111,17 +114,17 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
   const prevHas = (row) => (dayIdx === 0
     ? previousFriday?.status === 'ready' && jsonHasContent(fridayRow(row))
     : cellHasContent(ydoc, weekCellKey(userId, dayIdx - 1, row)));
-  const choices = synced && isMe && !hasPlan ? carryChoices(prevHas('plan'), prevHas('gap')) : [];
+  const choices = editable && isMe && !hasPlan ? carryChoices(prevHas('plan'), prevHas('gap')) : [];
   const prevDayName = dayIdx === 0
     ? t('scrum.carry.previousFriday', { date: previousFriday?.dateLabel })
     : t(WEEKDAY_LONG_KEYS[dayIdx - 1]);
-  const fridayPending = synced && isMe && !hasPlan && dayIdx === 0
+  const fridayPending = editable && isMe && !hasPlan && dayIdx === 0
     && ['loading', 'error'].includes(previousFriday?.status);
   const [carryRequest, setCarryRequest] = useState(null);   // { day, scope } — 그날 할 일 편집기가 준비되면 가져온다
   const carrying = useRef(false);                           // 상태를 묻는 중 — 여러 번 눌러도 한 번만 가져온다
 
   const carryOver = async (editor, scope) => {
-    if (carrying.current) return;
+    if (!editable || isScrumBlocked() || carrying.current) return;
     carrying.current = true;
     try {
       // 고른 범위의 전날 칸을 할 일 → 리캡 순서로 이어 붙인 한 문서. 끝난 항목 빼기는 두 칸에 똑같이 적용된다.
@@ -130,7 +133,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
       const source = { type: 'doc', content: CARRY_SCOPES[scope].rows.flatMap((row) => read(row)?.content ?? []) };
       const { doc, removed, failed } = await readCarryOver(source);
       // 묻는 사이 편집기가 사라졌거나(접기·요일 이동) 칸에 누가 이미 썼으면 덮어쓰지 않는다
-      if (!editor || editor.isDestroyed || cellHasContent(ydoc, planKey)) return;
+      if (isScrumBlocked() || !editor || editor.isDestroyed || cellHasContent(ydoc, planKey)) return;
       if (!jsonHasContent(doc)) {   // 전부 끝났다 — 빈 문서는 넣지 않는다. 누른 버튼은 사라지니(아래 shownChoices) 포커스는 빈 칸으로
         setNotice({ day: dayIdx, editor, scope, message: 'scrum.carry.nothing', undoable: false });
         editor.commands.focus('end');
@@ -188,6 +191,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
   }, [activeNotice]);
 
   const undoCarry = () => {
+    if (isScrumBlocked()) return;
     const editor = activeNotice?.editor;
     setNotice(null);
     if (!editor || editor.isDestroyed) return;
@@ -222,7 +226,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
       {/* 리캡만 있을 때: 할 일 쓰기 행 안에서 가져온다(누르면 할 일 칸이 열린다). 어느 날 것인지 안내도 버튼 옆에 */}
       {pane === 'plan' && carryButtons && <>{carryButtons}{carryHint}</>}
       {isMe && (
-        <button type="button" className="ScrumDayCard__Write" onClick={() => openPane(pane)}>
+        <button type="button" className="ScrumDayCard__Write" disabled={!editable} onClick={() => openPane(pane)}>
           <Plus size={13} />
           {t(pane === 'plan' ? 'scrum.day.writePlan' : 'scrum.day.writeRecap')}
         </button>
@@ -282,7 +286,7 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
               <span className="ScrumDayCard__CarriedText">
                 {t(activeNotice.message, { day: prevDayName, count: activeNotice.count, what: t(CARRY_SCOPES[activeNotice.scope].what) })}
               </span>
-              {activeNotice.undoable && (
+              {activeNotice.undoable && editable && (
                 <button type="button" className="ScrumDayCard__Undo" onClick={undoCarry}>
                   <Undo2 size={13} />
                   {t('scrum.carry.undo')}
@@ -304,13 +308,13 @@ export default function ScrumDayCard({ ydoc, member, members, isMe, dayIdx, open
               {showPlan && (
                 <section key="plan" className="ScrumDayCard__Pane ScrumDayCard__Pane--plan" onFocus={() => pin(PIN_PLAN)}>
                   {paneLabel('plan')}
-                  <ScrumCell ydoc={ydoc} fragmentKey={planKey} placeholder={planPlaceholder} members={members} onEditor={onPlanEditor} />
+                  <ScrumCell ydoc={ydoc} fragmentKey={planKey} placeholder={planPlaceholder} members={members} editable={editable} onEditor={onPlanEditor} />
                 </section>
               )}
               {showRecap && (
                 <section key="recap" className="ScrumDayCard__Pane ScrumDayCard__Pane--recap" onFocus={() => pin(PIN_RECAP)}>
                   {paneLabel('recap')}
-                  <ScrumCell ydoc={ydoc} fragmentKey={recapKey} placeholder="" members={members} onEditor={onRecapEditor} />
+                  <ScrumCell ydoc={ydoc} fragmentKey={recapKey} placeholder="" members={members} editable={editable} onEditor={onRecapEditor} />
                 </section>
               )}
             </div>

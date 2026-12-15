@@ -9,11 +9,17 @@ import { refreshAccessToken } from '@/library/_axios';
  * (connection-close 핸들러 안에서 disconnect()를 부르면 동기 재귀 close가 나므로 shouldConnect만 끈다.)
  * detach()를 provider.destroy() 전에 호출해 리스너 누수/언마운트 후 재연결을 막는다.
  */
-export function attachWsTokenRefresh(provider) {
+export function attachWsTokenRefresh(provider, onIncompatible) {
   let healing = false;
   let detached = false;
   let timer = null;
-  const heal = async () => {
+  const heal = async (event) => {
+    if (!detached && event?.code === 4409 && onIncompatible) {
+      provider.shouldConnect = false;
+      clearTimeout(timer);
+      onIncompatible();
+      return;
+    }
     if (healing || detached) return;
     healing = true;
     try {
@@ -22,6 +28,7 @@ export function attachWsTokenRefresh(provider) {
     } catch {
       // refresh 실패해도 아래에서 재연결 시도(다음 close 때 다시 갱신)
     }
+    if (detached) return;
     // 연속 실패 수는 y-websocket이 센다(열린 적 없이 닫히면 +1, 열리면 0) — 같은 공식으로 기다린다
     const delay = Math.min(2 ** provider.wsUnsuccessfulReconnects * 100, provider.maxBackoffTime);
     timer = setTimeout(() => {

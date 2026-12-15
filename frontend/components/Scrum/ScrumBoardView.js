@@ -1,12 +1,16 @@
-import { useState, useEffect, useMemo, useCallback, useId } from 'react';
+import { useState, useEffect, useMemo, useCallback, useId, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronRight, Users, Settings, LayoutList, Columns3, Rows3, Check } from 'lucide-react';
 import { axios } from '@/library/_axios';
+import { readTabVersion } from '@/library/updateVersion';
+import { readUpdateResume } from '@/library/updateResume';
+import { useScrumPosition } from '@/library/scrumPosition';
 import { getErrorCode } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import useScrumWeekCollab from '@/library/useScrumWeekCollab';
 import useCollabSynced from '@/library/useCollabSynced';
+import { isScrumBlocked, useScrumBlocked } from '@/library/scrumUpdate';
 import { todayDayIndex, isWeekday, initialSelectedDay } from '@/library/scrumViewModel';
 import ScrumWeekGrid from './ScrumWeekGrid';
 import ScrumDayView from './ScrumDayView';
@@ -16,7 +20,7 @@ import ScrumMembersModal from './ScrumMembersModal';
 import ScrumPresence from './ScrumPresence';
 import DatePicker from '@/components/common/DatePicker';
 import RefPanelHost, { useRefPreview } from '@/components/shared/RefPanelHost';
-import { isoWeekOfDateOnly, weekDates, getISOWeek } from '@/library/isoWeek';
+import { isoWeekOfDateOnly, weekDates } from '@/library/isoWeek';
 import { useWorkspaceDateFormat } from '@/hooks/useDateFormat';
 import { useWorkspaceSettings } from '@/library/workspaceSettings';
 import NavLink from '@/components/common/NavLink';
@@ -26,7 +30,7 @@ const getProfile = () => {
   try { return JSON.parse(sessionStorage.getItem('profile') || '{}'); } catch { return {}; }
 };
 
-// 'YYYY-MM-DD' ↔ 로컬 Date (getISOWeek/jumpWeek과 같은 로컬 기준 — UTC off-by-one 방지)
+// 'YYYY-MM-DD' ↔ 로컬 Date (jumpWeek과 같은 로컬 기준 — UTC off-by-one 방지)
 const ymdToDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const dateToYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shiftYmd = (s, days) => { const d = ymdToDate(s); d.setDate(d.getDate() + days); return dateToYmd(d); };
@@ -36,21 +40,26 @@ export default function ScrumBoardView() {
   const router = useRouter();
   const { t } = useTranslation();
   const boardId = router.isReady ? Number(router.query.boardId) : null;
+  const [resume] = useState(() => readUpdateResume(readTabVersion()?.buildId, getProfile()?.user_id, boardId)?.scrum);
+  const previousBoard = useRef(boardId);
+  const scroller = useRef(null);
+  const [retroSynced, setRetroSynced] = useState(false);
   const [board, setBoard] = useState(null);
   const [members, setMembers] = useState([]);
-  const [weekId, setWeekId] = useState(null);
-  const [tab, setTab] = useState(() => (urlParam('tab') === 'retro' ? 'retro' : 'board'));
+  const [week, setWeek] = useState(null);
+  const blocked = useScrumBlocked();
+  const [tab, setTab] = useState(() => resume?.tab ?? (urlParam('tab') === 'retro' ? 'retro' : 'board'));
   // 주간 보드 보기 방식: 기본은 하루 보기, ?view=week면 한 주 보기
-  const [view, setView] = useState(() => (urlParam('view') === 'week' ? 'week' : 'day'));
+  const [view, setView] = useState(() => resume?.view ?? (urlParam('view') === 'week' ? 'week' : 'day'));
   // 하루 보기에서 고른 요일(0~4). null = 아직 안 채움 → 주차·오늘이 정해지면 한 번 채우고,
   // 이전 주는 금요일, 다음 주는 월요일로 고른다. 한 주 보기의 넓게 보는 요일도 이 값.
-  const [selectedDay, setSelectedDay] = useState(null);
+  const [selectedDay, setSelectedDay] = useState(resume?.day ?? null);
   // 한 주 보기 툴바: 보이는 행(최소 하나는 켜짐)과 전체/나만. 저장하지 않는 화면 안 상태(스펙 §3).
   const [weekRows, setWeekRows] = useState({ plan: true, recap: true });
   const [weekMineOnly, setWeekMineOnly] = useState(false);
   const weekRowsLabelId = useId();
   // 회고 보기 방식('topic' 항목별 | 'person' 사람별, 기본 항목별). 저장하지 않는 화면 안 상태(스펙 §3).
-  const [retroView, setRetroView] = useState('topic');
+  const [retroView, setRetroView] = useState(resume?.retroView ?? 'topic');
   const [err, setErr] = useState('');
   const [showMembers, setShowMembers] = useState(false);
   // 공용 기간이므로 workspace timezone을 쓴다 — 개인 시간대가 아니다.
@@ -63,13 +72,17 @@ export default function ScrumBoardView() {
   // 주간보드·회고 공용 기준 날짜: null = 현재(workspace timezone의 오늘). 한 상태로 두 뷰를 동기화한다 —
   // 주간보드는 이 날짜의 ISO 주를, 회고는 이 날짜가 속한 기간을 파생한다.
   // 회고 이동 앵커(prev_date/next_date)는 백엔드가 기간과 함께 내려준다.
-  const [anchorDate, setAnchorDate] = useState(null);
+  const [anchorDate, setAnchorDate] = useState(resume?.date ?? null);
   // workspace 오늘을 모르면(null) wk도 null — 아래 효과들이 전부 보류된다.
-  const wk = useMemo(
-    () => (anchorDate ? getISOWeek(ymdToDate(anchorDate)) : isoWeekOfDateOnly(workspaceToday())),
-    [anchorDate, workspaceToday],
-  );
-  const [retroData, setRetroData] = useState(null);   // { retro, prev_date, next_date, is_current }
+  // 날짜가 넘어가도 화면에 표시한 주와 복원할 주는 같은 기준일을 사용한다.
+  const displayedDate = useMemo(() => anchorDate ?? workspaceToday(), [anchorDate, workspaceToday]);
+  const wk = useMemo(() => isoWeekOfDateOnly(displayedDate), [displayedDate]);
+  const weekKey = `${boardId}:${wk?.isoYear}:${wk?.isoWeek}`;
+  const weekId = week?.key === weekKey ? week.id : null;
+  const [period, setPeriod] = useState(null);
+  const periodKey = `${boardId}:${anchorDate}`;
+  const retroData = period?.key === periodKey ? period.data : null;
+  const [retroPending, setRetroPending] = useState(false);
   const [retroManual, setRetroManual] = useState(false);
   // 인라인 ref 칩(task/doc) 클릭 → 타입별 패널 오픈 (데일리·회고 탭 공통)
   const [previewRef, setPreviewRef] = useRefPreview();
@@ -80,7 +93,12 @@ export default function ScrumBoardView() {
   }, [tab, wk?.isoYear, wk?.isoWeek, retroData?.retro?.retro_id, setPreviewRef]);
 
   // 보드를 바꾸면 기준 날짜를 현재로, 고른 요일은 다시 채우도록 초기화
-  useEffect(() => { setAnchorDate(null); setSelectedDay(null); }, [boardId]);
+  useEffect(() => {
+    if (previousBoard.current === boardId) return;
+    previousBoard.current = boardId;
+    setAnchorDate(null);
+    setSelectedDay(null);
+  }, [boardId]);
   useEffect(() => {
     if (selectedDay !== null || !wk) return;
     setSelectedDay(initialSelectedDay(workspaceToday(), wk.isoYear, wk.isoWeek));
@@ -116,22 +134,28 @@ export default function ScrumBoardView() {
   useEffect(() => {
     if (!boardId || !workspaceReady || !wk) return;
     let alive = true;
-    setWeekId(null);
+    setWeek(null);
     (async () => {
       try {
         const res = await axios.get(`/scrum/${boardId}/weeks/${wk.isoYear}/${wk.isoWeek}`);
-        if (alive && res.data.status) setWeekId(res.data.week.week_id);
+        if (alive && res.data.status) setWeek({ key: weekKey, id: res.data.week.week_id });
       } catch {}
     })();
     return () => { alive = false; };
   // wk 객체 자체는 deps에 넣지 않는다 — 같은 주 안의 앵커/언어 변경으로 주 요청·Yjs 세션이 다시 열리지 않게.
-  }, [boardId, wk?.isoYear, wk?.isoWeek, workspaceReady]);
+  }, [weekKey, workspaceReady]);
+
+  useEffect(() => {
+    if (tab !== 'retro' && !blocked && !retroPending) setPeriod(null);
+  }, [tab, blocked, retroPending]);
 
   // 회고 탭: 기준 날짜가 속한 기간을 get_or_create + 이전/다음 이동 앵커 조회
   useEffect(() => {
     if (!boardId || !workspaceReady || tab !== 'retro') return;
+    // 미확인 회고를 둔 채 주간 원문을 복사하러 갔다 돌아오면 같은 문서에 다시 붙인다.
+    if (retroData && (isScrumBlocked() || retroPending)) return;
     let alive = true;
-    setRetroData(null);
+    setPeriod(null);
     setRetroManual(false);
     (async () => {
       try {
@@ -139,17 +163,23 @@ export default function ScrumBoardView() {
         const res = await axios.get(`/scrum/${boardId}/retros/period${q}`);
         if (!alive) return;
         if (res.data.status) {
-          if (res.data.retro) setRetroData(res.data);
+          if (res.data.retro) setPeriod({ key: periodKey, data: res.data });
           else setRetroManual(true);   // manual 주기 → 자동 회고 없음
         }
       } catch {}
     })();
     return () => { alive = false; };
-  }, [boardId, tab, anchorDate, workspaceReady]);
+  }, [periodKey, tab, workspaceReady]);
 
   const { ydoc, provider, connectedUsers, status, connection, pending } = useScrumWeekCollab(boardId, weekId, user);
   // 주간 문서의 첫 동기화 — 그 전에는 하루·한 주 보기가 작성 여부(n/N·작성 전·작성함)를 말하지 않는다
   const synced = useCollabSynced(provider);
+  useScrumPosition(scroller, {
+    boardId, tab, view, day: selectedDay, retroView,
+    date: displayedDate,
+    ready: !!board && workspaceReady && selectedDay !== null
+      && (tab === 'board' ? !!weekId && synced : retroManual || (!!retroData && retroSynced)),
+  }, resume);
 
   if (err) return <div className="ScrumBoard__Error">{err}</div>;
   if (!board) return <div className="ScrumBoard__Loading">{t('common.state.loading')}</div>;
@@ -181,7 +211,7 @@ export default function ScrumBoardView() {
     ? formatDateOnlyRange(retroData.retro.period_start, retroData.retro.period_end)
     : '';
   // 'YYYY-MM-DD' 선택 → 그 날짜를 공용 기준 날짜로 (주간보드·회고 동기화)
-  const jumpWeek = (d) => { if (d) setAnchorDate(d); };
+  const jumpWeek = (d) => { if (d && !isScrumBlocked()) setAnchorDate(d); };
   // "오늘로"는 이번 주로 돌아가면서 오늘 요일도 다시 고른다(주말이면 금요일)
   const goToday = () => { setAnchorDate(null); setSelectedDay(todayDayIndex(workspaceToday())); };
   const moveWeek = (direction) => {
@@ -220,7 +250,7 @@ export default function ScrumBoardView() {
         </div>
         <div className="ScrumBoard__Tabs">
           <button type="button" aria-pressed={tab === 'board'} onClick={() => setTab('board')}>{t('scrum.board.tabWeek')}</button>
-          <button type="button" aria-pressed={tab === 'retro'} onClick={() => setTab('retro')}>{t('scrum.board.tabRetro')}</button>
+          <button type="button" disabled={blocked && !retroData} aria-pressed={tab === 'retro'} onClick={() => setTab('retro')}>{t('scrum.board.tabRetro')}</button>
         </div>
         <div className="ScrumBoard__Presence">
           {/* 주간 문서의 연결·전달 안내 — 끊김·전송 미확인은 편집 중인 사람이 알아야 한다(아바타만으로는 알 수 없다) */}
@@ -251,17 +281,18 @@ export default function ScrumBoardView() {
           {tab === 'board' && (
             <>
               <div className="ScrumBoard__WeekNav">
-                <button type="button" onClick={() => moveWeek(-1)} aria-label={t('scrum.board.prevWeek')}><ChevronLeft size={16} /></button>
+                <button type="button" disabled={blocked} onClick={() => moveWeek(-1)} aria-label={t('scrum.board.prevWeek')}><ChevronLeft size={16} /></button>
                 <DatePicker
+                  disabled={blocked}
                   value={null}
                   onChange={jumpWeek}
                   trigger={<span className="ScrumBoard__WeekLabel">{range}</span>}
                 />
-                <button type="button" onClick={() => moveWeek(1)} aria-label={t('scrum.board.nextWeek')}><ChevronRight size={16} /></button>
+                <button type="button" disabled={blocked} onClick={() => moveWeek(1)} aria-label={t('scrum.board.nextWeek')}><ChevronRight size={16} /></button>
                 {isThisWeek ? (
                   <span className="ScrumBoard__ThisWeek">{t('scrum.board.thisWeek')}</span>
                 ) : (
-                  <button type="button" className="ScrumBoard__TodayBtn" onClick={goToday}>{t('scrum.board.goToday')}</button>
+                  <button type="button" disabled={blocked} className="ScrumBoard__TodayBtn" onClick={goToday}>{t('scrum.board.goToday')}</button>
                 )}
               </div>
               {view === 'day' && weekReady && members.length > 0 && (
@@ -306,15 +337,16 @@ export default function ScrumBoardView() {
           {tab === 'retro' && retroData && (
             <>
               <div className="ScrumBoard__WeekNav">
-                <button type="button" onClick={() => setAnchorDate(retroData.prev_date)} aria-label={t('scrum.board.prevRetro')}><ChevronLeft size={16} /></button>
+                <button type="button" disabled={blocked} onClick={() => setAnchorDate(retroData.prev_date)} aria-label={t('scrum.board.prevRetro')}><ChevronLeft size={16} /></button>
                 <DatePicker
+                  disabled={blocked}
                   value={retroData.retro.period_start}
-                  onChange={(d) => { if (d) setAnchorDate(d); }}
+                  onChange={jumpWeek}
                   trigger={<span className="ScrumBoard__WeekLabel">{retroRange}{retroData.is_current ? ` · ${t('scrum.board.currentRetro')}` : ''}</span>}
                 />
-                <button type="button" onClick={() => setAnchorDate(retroData.next_date)} aria-label={t('scrum.board.nextRetro')}><ChevronRight size={16} /></button>
+                <button type="button" disabled={blocked} onClick={() => setAnchorDate(retroData.next_date)} aria-label={t('scrum.board.nextRetro')}><ChevronRight size={16} /></button>
                 {!retroData.is_current && (
-                  <button type="button" className="ScrumBoard__TodayBtn" onClick={() => setAnchorDate(null)}>{t('scrum.board.goCurrentRetro')}</button>
+                  <button type="button" disabled={blocked} className="ScrumBoard__TodayBtn" onClick={() => setAnchorDate(null)}>{t('scrum.board.goCurrentRetro')}</button>
                 )}
               </div>
               <div className="ScrumBoard__ViewSwitch ScrumSegment" role="group" aria-label={t('scrum.retro.viewLabel')}>
@@ -332,8 +364,8 @@ export default function ScrumBoardView() {
         </div>
       )}
       <div className="ScrumBoard__Body">
-        <div className="ScrumBoard__BodyMain">
-          {tab === 'board' ? (
+        <div className="ScrumBoard__BodyMain" ref={scroller}>
+          {tab === 'board' && (
             !weekReady ? (
               <div className="ScrumBoard__Loading">{t('scrum.board.connecting')}</div>
             ) : members.length === 0 ? (
@@ -364,8 +396,12 @@ export default function ScrumBoardView() {
                 synced={synced}
               />
             )
-          ) : (
+          )}
+          {(tab === 'retro' || (retroData && (blocked || retroPending))) && (
             <RetroView
+              hidden={tab !== 'retro'}
+              onPending={setRetroPending}
+              onSynced={setRetroSynced}
               boardId={boardId}
               members={members}
               retro={retroData?.retro || null}

@@ -135,6 +135,7 @@ function ScrumWeekGrid({
                 {WEEKDAYS.map((d) => (
                   <div key={d} className={`ScrumWeek__Cell${d === todayIdx ? ' is-today' : ''}`}>
                     <ScrumWeekCell
+                      synced={synced}
                       ydoc={ydoc}
                       fragmentKey={weekCellKey(userId, d, row)}
                       members={members}

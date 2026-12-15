@@ -14,7 +14,7 @@ const CHECKBOX = 'input[type="checkbox"], label';
 // 두 모양이 같은 트리라 넓게 보는 요일이 바뀌어도 편집기는 다시 만들어지지 않는다(editable만 바뀐다).
 // memo: 그리드는 문서가 바뀔 때마다 다시 그려진다 — props(전부 안정값·문자열)가 같으면 칸·편집기까지 내려가지 않는다.
 // dayName: 이 칸 요일의 긴 이름 — '더 보기' 버튼의 접근 이름에 넣는다.
-function ScrumWeekCell({ ydoc, fragmentKey, members, focused, onFocus, dayName }) {
+function ScrumWeekCell({ ydoc, fragmentKey, members, focused, onFocus, dayName, synced }) {
   const { t } = useTranslation();
   const clipRef = useRef(null);
   const contentRef = useRef(null);
@@ -42,12 +42,11 @@ function ScrumWeekCell({ ydoc, fragmentKey, members, focused, onFocus, dayName }
   }, [compact]);
 
   // '더 보기'는 누르면 사라진다 — 포커스가 문서 맨 앞으로 빠지지 않게 넓어진 칸의 편집기로 넘긴다.
-  // (자식 ScrumCell의 효과가 먼저 돌아 편집기는 이미 편집 가능하다.)
   useEffect(() => {
     if (compact || !focusAfterWiden.current) return;
     focusAfterWiden.current = false;
     const editor = editorRef.current;
-    if (editor && !editor.isDestroyed) editor.commands.focus('start');
+    if (editor && !editor.isDestroyed && editor.isEditable) editor.commands.focus('start');
   }, [compact]);
 
   const widenFromCell = (e) => {
@@ -76,7 +75,7 @@ function ScrumWeekCell({ ydoc, fragmentKey, members, focused, onFocus, dayName }
     >
       <div className="ScrumWeekCell__Clip" ref={clipRef}>
         <div className="ScrumWeekCell__Content" ref={contentRef}>
-          <ScrumCell ydoc={ydoc} fragmentKey={fragmentKey} placeholder="" members={members} editable={focused} onEditor={onEditor} />
+          <ScrumCell ydoc={ydoc} fragmentKey={fragmentKey} placeholder="" members={members} editable={focused && synced} onEditor={onEditor} />
         </div>
       </div>
       {/* 접근 이름 = 보이는 글자 + 요일. 보이는 '더 보기'로 시작해야 음성 명령으로도 누를 수 있다(WCAG 2.5.3). */}
