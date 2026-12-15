@@ -50,5 +50,6 @@ export default function useScrumRetroCollab(boardId, retroId, user) {
   }, [boardId, retroId, user?.user_id, user?.avatar_color, user?.avatar_url]);
 
   const current = session?.boardId === boardId && session?.retroId === retroId ? session : null;
-  return { ydoc: current?.ydoc, provider: current?.provider, status, connectedUsers, connection: delivery.connection, pending: delivery.pending };
+  return { ydoc: current?.ydoc, provider: current?.provider, status, connectedUsers,
+    connection: delivery.connection, pending: delivery.showPending, unsaved: delivery.unsaved };
 }

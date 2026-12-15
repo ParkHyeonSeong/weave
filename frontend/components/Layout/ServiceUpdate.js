@@ -6,7 +6,7 @@ import useServiceUpdate from '@/hooks/useServiceUpdate';
 import useUpdateTransition, { SCRUM, sessionUser, screenReady, currentBlocker } from '@/hooks/useUpdateTransition';
 import { readTabVersion } from '@/library/updateVersion';
 import { completeUpdateResume, readUpdateResume } from '@/library/updateResume';
-import { blockScrum, unblockScrum, useScrumBlocked } from '@/library/scrumUpdate';
+import { blockScrum, unblockScrum, useScrumBlocked, protectScrumPeriod } from '@/library/scrumUpdate';
 
 const reloadPage = () => window.location.reload();
 
@@ -97,7 +97,12 @@ export default function ServiceUpdate({ enabled, router, reload = reloadPage }) 
   }, [tab?.buildId, userId, boardId, router.asPath, t]);
 
   const waiting = result?.status === 'waiting' && (notified || result.buildId);
-  if (!userId || (!target && !mandatory && !waiting)) return null;
+  const visible = !!userId && !!(target || mandatory || waiting);
+  useLayoutEffect(() => {
+    // 서버 상태를 다시 확인하는 동안에도 미저장 회고를 다른 주차로 교체하지 않는다.
+    if (visible && boardId) return protectScrumPeriod();
+  }, [visible, boardId]);
+  if (!visible) return null;
   const reason = target ? notice?.reason || 'checking' : 'waiting';
   if (reason === 'opening') return <Reopening scrum={!!boardId} />;
   const moving = reason === 'checking' || reason === 'ready';

@@ -10,6 +10,7 @@ export const scrumSocketOptions = {
 
 const sessions = new Set();
 let blocked = false;
+let updating = false;
 
 export const isScrumBlocked = () => blocked;
 
@@ -20,6 +21,19 @@ function subscribe(listener) {
 
 export function useScrumBlocked() {
   return useSyncExternalStore(subscribe, isScrumBlocked, () => false);
+}
+
+// 기간을 바꾸면 숨겨 둔 회고까지 폐기된다. 업데이트 대기 중에는 저장이 끝난 뒤에만 바꾼다.
+export function protectScrumPeriod() {
+  updating = true;
+  notifySafety();
+  return () => { updating = false; notifySafety(); };
+}
+
+export const isScrumPeriodLocked = () => blocked || (updating && hasUnconfirmedScrum());
+
+export function useScrumPeriodLocked() {
+  return useSyncExternalStore(subscribe, isScrumPeriodLocked, () => false);
 }
 
 function connect(session) {
@@ -34,8 +48,9 @@ export function connectScrum(provider, { onChange, onBlocked } = {}) {
   let pending = false;
   const delivery = onChange && attachScrumDelivery(provider, (next) => {
     onChange(next);
-    if (next.pending !== pending) {
-      pending = next.pending;
+    const hold = next.pending || next.unsaved;
+    if (hold !== pending) {
+      pending = hold;
       notifySafety();
     }
   });

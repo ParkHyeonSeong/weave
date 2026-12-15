@@ -13,6 +13,7 @@ const env = vi.hoisted(() => ({
 vi.mock('@/hooks/useServiceUpdate', () => ({ default: () => ({ result: env.result, recheck: env.check }) }));
 vi.mock('@/library/updateVersion', () => ({ readTabVersion: () => ({ buildId: 'a', scrumSchemaVersion: 1 }) }));
 vi.mock('@/library/scrumUpdate', () => ({
+  protectScrumPeriod: () => () => {},
   useScrumBlocked: () => env.blocked, isScrumBlocked: () => env.blocked,
   blockScrum: () => { env.blocked = true; }, unblockScrum: () => { env.blocked = false; },
   hasUnconfirmedScrum: () => env.pending, confirmScrumForUpdate: env.confirm, allowScrumReloadOnce: env.allow,

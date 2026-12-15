@@ -13,9 +13,41 @@ import { refreshAccessToken } from '@/library/_axios';
 import useScrumWeekCollab from './useScrumWeekCollab';
 import useScrumRetroCollab from './useScrumRetroCollab';
 import useCollabSynced from './useCollabSynced';
+import ServiceUpdate from '@/components/Layout/ServiceUpdate';
+import ScrumBoardView from '@/components/Scrum/ScrumBoardView';
 import { scrumSchemaVersion } from './scrumSchema.json';
 
-vi.mock('@/library/_axios', () => ({ refreshAccessToken: vi.fn(), getWsBaseURL: () => 'ws://test' }));
+const update = vi.hoisted(() => ({ result: null, recheck: async () => update.result }));
+vi.mock('@/hooks/useServiceUpdate', () => ({ default: () => update }));
+vi.mock('@/library/updateVersion', () => ({ readTabVersion: () => ({ buildId: 'a', scrumSchemaVersion: 1 }) }));
+vi.mock('@/library/_axios', () => ({
+  refreshAccessToken: vi.fn(), getBaseURL: () => '', getWsBaseURL: () => 'ws://test',
+  axios: { get: async url => ({ data: {
+    status: true,
+    board: { name: 'Board', members: [{ user_id: 7, username: 'Me' }] },
+    week: { week_id: Number(url.split('/').at(-1)) },
+    retro: { retro_id: 1, period_start: '2026-11-09', period_end: '2026-11-13' },
+  } }) },
+}));
+vi.mock('next/router', () => ({ useRouter: () => ({ isReady: true, query: { boardId: '1' } }) }));
+vi.mock('react-i18next', async importOriginal => {
+  const t = key => key;
+  return { ...await importOriginal(), useTranslation: () => ({ t }) };
+});
+vi.mock('@/library/workspaceSettings', () => ({ useWorkspaceSettings: () => ({ status: 'success' }) }));
+vi.mock('@/hooks/useDateFormat', () => ({ useWorkspaceDateFormat: () => ({
+  today: () => '2026-11-10', formatDateOnly: d => d, formatDateOnlyRange: (a, b) => a + b,
+}) }));
+vi.mock('@/components/Scrum/ScrumDayView', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/ScrumWeekGrid', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/ScrumMembersModal', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/ScrumPresence', () => ({ default: () => null }));
+vi.mock('@/components/shared/RefPanelHost', () => ({ default: () => null, useRefPreview: () => [null, () => {}] }));
+vi.mock('@/components/common/DatePicker', () => ({ default: ({ trigger }) => trigger }));
+vi.mock('@/components/common/NavLink', () => ({ default: ({ children }) => <span>{children}</span> }));
+vi.mock('@/components/Scrum/ScrumCell', () => ({
+  default: ({ ydoc }) => <button data-edit onClick={() => ydoc.getText('t').insert(0, '회고')} />,
+}));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,13 +77,17 @@ class FakeSocket extends EventTarget {
   takeSync() { const out = this.sent.filter((b) => b[0] === 0); this.sent = []; return out; }   // awareness(1)는 버린다
 }
 // 서버가 그 소켓에서 받은 메시지를 순서대로 처리: step 1 → step 2 다음 step 1로 답, step 2·update → 적용
-function serverProcess(serverDoc, sock) {
-  for (const b of sock.takeSync()) {
+function serverProcess(serverDoc, sock, { commit = true } = {}) {
+  const frames = sock.sent.splice(0);
+  for (const b of frames) {
+    if (b[0] === 4 && commit) sock.receive(Uint8Array.of(4, 1, ...b.slice(2)));
+    if (b[0] !== 0) continue;
     if (b[1] === 0) {
       sock.receive(frame(1, Y.encodeStateAsUpdate(serverDoc, syncBody(b))));
       sock.receive(frame(0, Y.encodeStateVector(serverDoc)));
     } else Y.applyUpdate(serverDoc, syncBody(b));
   }
+  return frames.filter(b => b[0] === 4);
 }
 const unloadBlocked = () => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; };
 
@@ -85,6 +121,140 @@ function openScrum() {
 }
 
 describe('스크럼 자동 업데이트 전 확인', () => {
+  it('저장에 실패한 숨은 회고가 주차 이동으로 사라져 자동 전환되지 않는다', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.stubGlobal('WebSocket', FakeSocket);
+    sessionStorage.setItem('profile', JSON.stringify({ user_id: 7 }));
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const router = { isReady: true, query: { boardId: '1' }, pathname: '/scrum/[boardId]',
+      events: { on: vi.fn(), off: vi.fn() } };
+    const reload = vi.fn();
+    const render = status => act(async () => {
+      update.result = { status, buildId: 'b' };
+      root.render(<><ServiceUpdate enabled router={router} reload={reload} /><ScrumBoardView /></>);
+    });
+    const server = new Y.Doc();
+    cleanups.push(() => {
+      act(() => root.unmount()); server.destroy(); sessionStorage.clear();
+      vi.restoreAllMocks(); vi.unstubAllGlobals();
+    });
+    const connect = sock => act(() => { sock.open(); serverProcess(server, sock); serverProcess(server, sock); });
+    await render('ready');
+    connect(sockets[0]);
+    await act(async () => host.querySelector('.ScrumBoard__Tabs button:last-child').click());
+    const retro = sockets[1];
+    connect(retro);
+    act(() => host.querySelector('[data-edit]').click());
+    act(() => host.querySelector('.ScrumBoard__Tabs button:first-child').click());
+    await act(async () => vi.advanceTimersByTimeAsync(5500));
+    let flush;
+    act(() => { flush = serverProcess(server, retro, { commit: false }).find(b => b[1] === 1); });
+    await act(async () => retro.receive(Uint8Array.of(4, 0, ...flush.slice(2))));
+    expect(host.textContent).toContain('serviceUpdate.unconfirmed');
+    const nextWeek = host.querySelector('[aria-label="scrum.board.nextWeek"]');
+    await act(async () => nextWeek.click());
+    expect(sockets).toHaveLength(2);
+    await render('waiting');
+    expect(host.textContent).toContain('serviceUpdate.waiting');
+    await act(async () => nextWeek.click());
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(reload).not.toHaveBeenCalled();
+    await render('ready');
+    await act(async () => vi.advanceTimersByTimeAsync(5500));
+    expect(reload).not.toHaveBeenCalled();
+    await act(async () => serverProcess(server, retro));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(scrum.hasUnconfirmedScrum()).toBe(false);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+  it('표시만 마지막 입력 뒤 2초 기다리고 이탈 경고는 즉시 건다. 끊기면 바로 알린다', async () => {
+    vi.useFakeTimers();
+    const week = openScrum();
+    week.content.insert(0, '가');
+    expect(unloadBlocked()).toBe(true);
+    expect(week.last().showPending).toBe(false);
+    await vi.advanceTimersByTimeAsync(1500);
+    week.content.insert(1, '나');
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(week.last().showPending).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(week.last().showPending).toBe(true);
+    const retro = openScrum();
+    retro.content.insert(0, '회고');
+    retro.socket.drop();
+    expect(retro.last().showPending).toBe(true);
+  });
+
+  it('전달이 끝나도 저장 전에는 전환하지 않고, 재시도 때 이전 요청의 답은 무시한다', async () => {
+    vi.useFakeTimers();
+    const { content, server, socket, last } = openScrum();
+    content.insert(0, '가');
+    await vi.advanceTimersByTimeAsync(500);
+    const [regular] = serverProcess(server, socket, { commit: false });
+    expect(unloadBlocked()).toBe(false);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    expect(last().showPending).toBe(false);
+    expect(regular[1]).toBe(0);
+    const checking = scrum.confirmScrumForUpdate();
+    const [first] = serverProcess(server, socket, { commit: false });
+    expect(first[1]).toBe(1);
+    socket.receive(Uint8Array.of(4, 0, ...first.slice(2)));
+    expect(await checking).toBe(false);
+    const retry = scrum.confirmScrumForUpdate();
+    const [second] = serverProcess(server, socket, { commit: false });
+    socket.receive(Uint8Array.of(4, 1, ...first.slice(2)));
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    socket.receive(Uint8Array.of(4, 1, ...second.slice(2)));
+    expect(await retry).toBe(true);
+  });
+
+  it.each(['입력', '전체 삭제'])('전달 확인한 %s도 재기동 시 새 서버가 밀린 내용을 저장할 때까지 유지한다', async action => {
+    vi.useFakeTimers();
+    const { content, server, socket, provider } = openScrum();
+    const restarted = new Y.Doc();
+    cleanups.push(() => restarted.destroy());
+    if (action === '전체 삭제') {
+      content.insert(0, 'old');
+      await vi.advanceTimersByTimeAsync(500);
+      serverProcess(server, socket);
+      Y.applyUpdate(restarted, Y.encodeStateAsUpdate(server));
+      content.delete(0, 3);
+    } else content.insert(0, '새 입력');
+    await vi.advanceTimersByTimeAsync(500);
+    serverProcess(server, socket, { commit: false });
+    socket.drop(1012);
+    expect(await scrum.confirmScrumForUpdate()).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    const next = provider.ws;
+    next.open();
+    const checking = scrum.confirmScrumForUpdate();
+    serverProcess(restarted, next);
+    expect(provider.synced).toBe(true);
+    expect(restarted.getText('t').toString()).not.toBe(content.toString());
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+    expect(next.sent.map(b => b[0])).toEqual([0, 4]);
+    serverProcess(restarted, next);
+    expect(await checking).toBe(true);
+    expect(restarted.getText('t').toString()).toBe(content.toString());
+  });
+
+  it('미지원 서버가 저장 확인에 답하지 않으면 실패하고, 4409에도 복사 대상이 남는다', async () => {
+    vi.useFakeTimers();
+    const { content, server, socket } = openScrum();
+    content.insert(0, '회고');
+    const checking = scrum.confirmScrumForUpdate();
+    serverProcess(server, socket, { commit: false });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await checking).toBe(false);
+    expect(unloadBlocked()).toBe(false);
+    socket.drop(4409);
+    expect(scrum.isScrumBlocked()).toBe(true);
+    expect(scrum.hasUnconfirmedScrum()).toBe(true);
+  });
+
   it('주간·회고 실제 훅은 탭 간 채널을 쓰지 않고, 문서를 바꾸면 첫 동기화부터 다시 확인한다', () => {
     vi.stubGlobal('WebSocket', FakeSocket);
     const root = createRoot(document.createElement('div'));
@@ -173,13 +343,13 @@ describe('스크럼 자동 업데이트 전 확인', () => {
     content.insert(1, '나');
     await vi.advanceTimersByTimeAsync(600);
     const confirming = scrum.confirmScrumForUpdate();
-    expect(socket.sent.map((b) => b[1])).toEqual([2, 2, 0]);
+    expect(socket.sent.filter(b => b[0] === 0).map(b => b[1])).toEqual([2, 2, 0]);
     content.insert(2, '다');
     expect(await confirming).toBe(false);
     serverProcess(server, socket);
     expect(scrum.hasUnconfirmedScrum()).toBe(true);
     const retry = scrum.confirmScrumForUpdate();
-    expect(socket.sent.filter((b) => b[1] === 0)).toHaveLength(1);
+    expect(socket.sent.filter(b => b[0] === 0 && b[1] === 0)).toHaveLength(1);
     serverProcess(server, socket);
     expect(await retry).toBe(true);
     expect(server.getText('t').toString()).toBe('가나다');

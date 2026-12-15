@@ -139,14 +139,14 @@ function RetroView({ boardId, members = [], retro = null, manual = false, view =
   const rosterId = useId();
   const user = useMemo(() => { const p = getProfile(); return p.user_id ? { user_id: p.user_id, username: p.username, avatar_url: p.avatar_url, avatar_color: p.avatar_color } : null; }, []);
 
-  const { ydoc, provider, connection, pending } = useScrumRetroCollab(boardId, retro?.retro_id, user);
+  const { ydoc, provider, connection, pending, unsaved } = useScrumRetroCollab(boardId, retro?.retro_id, user);
   const revision = useYDocRevision(ydoc);
   // 회고 문서의 첫 동기화. 그 전의 빈 문서로 누가 썼는지(작성 현황·열 머리 수·아직 안 쓴 사람·작성함/작성 전)를
   // 말하지 않는다 — 기다리는 동안은 CollabStatusBadge가 '연결 중'을 알린다.
   // 요약 줄·열 머리 수는 자리를 지킨 채 숨긴다(.is-pending = visibility:hidden, aria-hidden) — 동기화 때 머리가 밀리지 않게.
   const synced = useCollabSynced(provider);
   useEffect(() => { onSynced?.(synced); }, [onSynced, synced]);
-  useEffect(() => { onPending?.(pending); }, [onPending, pending]);
+  useEffect(() => { onPending?.(unsaved || pending); }, [onPending, unsaved, pending]);
   useEffect(() => () => {
     onSynced?.(false);
     onPending?.(false);

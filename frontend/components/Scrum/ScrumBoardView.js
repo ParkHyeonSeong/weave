@@ -10,7 +10,7 @@ import { getErrorCode } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import useScrumWeekCollab from '@/library/useScrumWeekCollab';
 import useCollabSynced from '@/library/useCollabSynced';
-import { isScrumBlocked, useScrumBlocked } from '@/library/scrumUpdate';
+import { isScrumBlocked, isScrumPeriodLocked, useScrumBlocked, useScrumPeriodLocked } from '@/library/scrumUpdate';
 import { todayDayIndex, isWeekday, initialSelectedDay } from '@/library/scrumViewModel';
 import ScrumWeekGrid from './ScrumWeekGrid';
 import ScrumDayView from './ScrumDayView';
@@ -48,6 +48,7 @@ export default function ScrumBoardView() {
   const [members, setMembers] = useState([]);
   const [week, setWeek] = useState(null);
   const blocked = useScrumBlocked();
+  const periodLocked = useScrumPeriodLocked();
   const [tab, setTab] = useState(() => resume?.tab ?? (urlParam('tab') === 'retro' ? 'retro' : 'board'));
   // 주간 보드 보기 방식: 기본은 하루 보기, ?view=week면 한 주 보기
   const [view, setView] = useState(() => resume?.view ?? (urlParam('view') === 'week' ? 'week' : 'day'));
@@ -211,7 +212,7 @@ export default function ScrumBoardView() {
     ? formatDateOnlyRange(retroData.retro.period_start, retroData.retro.period_end)
     : '';
   // 'YYYY-MM-DD' 선택 → 그 날짜를 공용 기준 날짜로 (주간보드·회고 동기화)
-  const jumpWeek = (d) => { if (d && !isScrumBlocked()) setAnchorDate(d); };
+  const jumpWeek = (d) => { if (d && !isScrumPeriodLocked()) setAnchorDate(d); };
   // "오늘로"는 이번 주로 돌아가면서 오늘 요일도 다시 고른다(주말이면 금요일)
   const goToday = () => { setAnchorDate(null); setSelectedDay(todayDayIndex(workspaceToday())); };
   const moveWeek = (direction) => {
@@ -281,18 +282,18 @@ export default function ScrumBoardView() {
           {tab === 'board' && (
             <>
               <div className="ScrumBoard__WeekNav">
-                <button type="button" disabled={blocked} onClick={() => moveWeek(-1)} aria-label={t('scrum.board.prevWeek')}><ChevronLeft size={16} /></button>
+                <button type="button" disabled={periodLocked} onClick={() => moveWeek(-1)} aria-label={t('scrum.board.prevWeek')}><ChevronLeft size={16} /></button>
                 <DatePicker
-                  disabled={blocked}
+                  disabled={periodLocked}
                   value={null}
                   onChange={jumpWeek}
                   trigger={<span className="ScrumBoard__WeekLabel">{range}</span>}
                 />
-                <button type="button" disabled={blocked} onClick={() => moveWeek(1)} aria-label={t('scrum.board.nextWeek')}><ChevronRight size={16} /></button>
+                <button type="button" disabled={periodLocked} onClick={() => moveWeek(1)} aria-label={t('scrum.board.nextWeek')}><ChevronRight size={16} /></button>
                 {isThisWeek ? (
                   <span className="ScrumBoard__ThisWeek">{t('scrum.board.thisWeek')}</span>
                 ) : (
-                  <button type="button" disabled={blocked} className="ScrumBoard__TodayBtn" onClick={goToday}>{t('scrum.board.goToday')}</button>
+                  <button type="button" disabled={periodLocked} className="ScrumBoard__TodayBtn" onClick={goToday}>{t('scrum.board.goToday')}</button>
                 )}
               </div>
               {view === 'day' && weekReady && members.length > 0 && (
@@ -337,16 +338,16 @@ export default function ScrumBoardView() {
           {tab === 'retro' && retroData && (
             <>
               <div className="ScrumBoard__WeekNav">
-                <button type="button" disabled={blocked} onClick={() => setAnchorDate(retroData.prev_date)} aria-label={t('scrum.board.prevRetro')}><ChevronLeft size={16} /></button>
+                <button type="button" disabled={periodLocked} onClick={() => setAnchorDate(retroData.prev_date)} aria-label={t('scrum.board.prevRetro')}><ChevronLeft size={16} /></button>
                 <DatePicker
-                  disabled={blocked}
+                  disabled={periodLocked}
                   value={retroData.retro.period_start}
                   onChange={jumpWeek}
                   trigger={<span className="ScrumBoard__WeekLabel">{retroRange}{retroData.is_current ? ` · ${t('scrum.board.currentRetro')}` : ''}</span>}
                 />
-                <button type="button" disabled={blocked} onClick={() => setAnchorDate(retroData.next_date)} aria-label={t('scrum.board.nextRetro')}><ChevronRight size={16} /></button>
+                <button type="button" disabled={periodLocked} onClick={() => setAnchorDate(retroData.next_date)} aria-label={t('scrum.board.nextRetro')}><ChevronRight size={16} /></button>
                 {!retroData.is_current && (
-                  <button type="button" disabled={blocked} className="ScrumBoard__TodayBtn" onClick={() => setAnchorDate(null)}>{t('scrum.board.goCurrentRetro')}</button>
+                  <button type="button" disabled={periodLocked} className="ScrumBoard__TodayBtn" onClick={() => setAnchorDate(null)}>{t('scrum.board.goCurrentRetro')}</button>
                 )}
               </div>
               <div className="ScrumBoard__ViewSwitch ScrumSegment" role="group" aria-label={t('scrum.retro.viewLabel')}>
