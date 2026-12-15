@@ -11,6 +11,7 @@
 const ko = {
   serviceUpdate: {
     renameFailed: '이름을 저장하지 못했어요. Enter로 다시 시도하거나 Esc로 취소하세요.',
+    cooldown: '잠시 후 자동으로 업데이트할게요.',
     moveUp: '안내를 위로 옮기기',
     moveDown: '안내를 아래로 옮기기',
     unconfirmed: '스크럼 저장을 확인하지 못했어요. 이 화면을 닫지 말고 다시 시도해 주세요.',

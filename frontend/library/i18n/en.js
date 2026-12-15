@@ -13,6 +13,7 @@
 const en = {
   serviceUpdate: {
     renameFailed: 'Couldn’t save the name. Press Enter to retry or Esc to cancel.',
+    cooldown: 'We’ll update automatically in a moment.',
     moveUp: 'Move notice up',
     moveDown: 'Move notice down',
     unconfirmed: 'We couldn’t confirm your Scrum edits were saved. Keep this page open and try again.',

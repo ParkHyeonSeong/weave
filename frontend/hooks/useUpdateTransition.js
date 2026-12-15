@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getUpdateBlockers } from '@/library/updateSafety';
-import { clearUpdateResume, reloadSuppressed, saveUpdateResume } from '@/library/updateResume';
+import { clearUpdateResume, reloadHoldReason, saveUpdateResume } from '@/library/updateResume';
 import { getScrumPosition } from '@/library/scrumPosition';
 import {
   allowScrumReloadOnce, confirmScrumForUpdate, hasUnconfirmedScrum, isScrumBlocked,
 } from '@/library/scrumUpdate';
 
 export const SCRUM = '/scrum/[boardId]';
+const NOTICE_MS = 3000;
+const IDLE_MS = 5000;
+const NAVIGATION_TIMEOUT_MS = 10000;
+const POLL_MS = 400;
 const screens = {
   '/': 'home',
   '/branch/[id]/task/[taskId]': 'task',
@@ -66,6 +70,7 @@ function holdReason(router, activity, mandatory) {
   const blocker = currentBlocker();
   if (blocker) return blocker;
   if (activity.composing || activity.dragging || activity.routing) return { reason: 'editing' };
+  // 별도 초안을 등록하지 않는 입력 모달은 포커스를 잃어도 이 검사로 식별할 수 있어야 한다.
   if (document.querySelector('[role="dialog"], .EntityAppearancePopover, [aria-modal="true"]:not(.ServiceUpdate), [class*="__Backdrop"]:not(.Layout__Backdrop)')) {
     return { reason: 'editing' };
   }
@@ -130,8 +135,9 @@ export default function useUpdateTransition({ router, userId, current, target, r
       if (copied && !isScrumBlocked()) return;
       if (!explicit) {
         if (unconfirmed && hasUnconfirmedScrum()) return present('unconfirmed');
-        if (manual || reloadSuppressed(target, userId)) return present('retry');
-        if (!mandatory && (Date.now() - shownAt < 3000 || Date.now() - state.last < 5000)) {
+        const hold = manual ? 'retry' : reloadHoldReason(target, userId);
+        if (hold) return present(hold);
+        if (!mandatory && (Date.now() - shownAt < NOTICE_MS || Date.now() - state.last < IDLE_MS)) {
           return present(hasUnconfirmedScrum() ? 'checking' : 'ready');
         }
       }
@@ -158,7 +164,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
           manual = true;
           return;
         }
-        navigationTimeout = setTimeout(cancelNavigation, 10000);
+        navigationTimeout = setTimeout(cancelNavigation, NAVIGATION_TIMEOUT_MS);
         window.addEventListener('pagehide', finishNavigation);
         if (copied) allowScrumReloadOnce();
         reload();
@@ -187,7 +193,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('weave:update-safety', attemptSafety);
     function attemptSafety() { void attempt(); }
-    const timer = setInterval(attemptSafety, 400);
+    const timer = setInterval(attemptSafety, POLL_MS);
     present('checking');
     attemptSafety();
     return () => {

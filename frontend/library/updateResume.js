@@ -1,5 +1,7 @@
 const RESUME = 'weave:update-resume';
 const LAST_ATTEMPT = 'weave:update-attempt';
+const RESUME_TTL_MS = 5 * 60_000;
+const RELOAD_COOLDOWN_MS = 60_000;
 
 function readRecent(key, userId, maxAge) {
   try {
@@ -35,7 +37,7 @@ export function saveUpdateResume(from, to, userId, position) {
 }
 
 export function readUpdateResume(buildId, userId, boardId) {
-  const mark = readRecent(RESUME, userId, 300000);
+  const mark = readRecent(RESUME, userId, RESUME_TTL_MS);
   if (!buildId || mark?.to !== buildId || mark.path !== location.pathname) return null;
   if (boardId) {
     if (mark.scrum?.boardId !== boardId || !scrumPosition(mark.scrum)) return null;
@@ -44,9 +46,10 @@ export function readUpdateResume(buildId, userId, boardId) {
 }
 
 // 전환에 실패하면 위치 표식이 만료돼도 같은 빌드로 무한 재시도하지 않는다.
-export function reloadSuppressed(target, userId) {
+export function reloadHoldReason(target, userId) {
   const attempt = readRecent(LAST_ATTEMPT, userId, Infinity);
-  return attempt?.to === target || (attempt != null && Date.now() - attempt.at < 60000);
+  if (attempt?.to === target) return 'retry';
+  return attempt && Date.now() - attempt.at < RELOAD_COOLDOWN_MS ? 'cooldown' : null;
 }
 
 export function clearUpdateResume() {

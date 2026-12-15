@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearUpdateResume, completeUpdateResume, readUpdateResume, reloadSuppressed, saveUpdateResume } from './updateResume';
+import { clearUpdateResume, completeUpdateResume, readUpdateResume, reloadHoldReason, saveUpdateResume } from './updateResume';
 
 const scrum = {
   boardId: 4, date: '2026-12-09', day: 2, tab: 'retro', view: 'week',
@@ -28,11 +28,11 @@ it('suppresses a repeated reload after landing on an old build, and expires stal
   vi.useFakeTimers();
   saveUpdateResume('old', 'new', 3, scrum);
   vi.advanceTimersByTime(61000);
-  expect(reloadSuppressed('new', 3)).toBe(true);
-  expect(reloadSuppressed('new', 8)).toBe(false);
+  expect(reloadHoldReason('new', 3)).toBe('retry');
+  expect(reloadHoldReason('new', 8)).toBeNull();
   vi.advanceTimersByTime(240000);
   expect(readUpdateResume('new', 3, 4)).toBeNull();
-  expect(reloadSuppressed('new', 3)).toBe(true);
+  expect(reloadHoldReason('new', 3)).toBe('retry');
 });
 
 it('preserves the cooldown when the completion notification consumes the marker', () => {
@@ -41,12 +41,12 @@ it('preserves the cooldown when the completion notification consumes the marker'
   const mark = readUpdateResume('b', 3);
   expect(mark).toBeTruthy();
   completeUpdateResume(mark);
-  expect(reloadSuppressed('b', 3)).toBe(true);
-  expect(reloadSuppressed('c', 3)).toBe(true);
+  expect(reloadHoldReason('b', 3)).toBe('cooldown');
+  expect(reloadHoldReason('c', 3)).toBe('cooldown');
   vi.advanceTimersByTime(60001);
-  expect(reloadSuppressed('c', 3)).toBe(false);
+  expect(reloadHoldReason('c', 3)).toBeNull();
   // B 전환 성공 후 다른 빌드를 직접 열었고, 서버가 다시 B를 제공하는 경우.
-  expect(reloadSuppressed('b', 3)).toBe(false);
+  expect(reloadHoldReason('b', 3)).toBeNull();
 });
 
 it('fails safely on unavailable storage or corrupt data', () => {

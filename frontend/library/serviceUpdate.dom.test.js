@@ -164,6 +164,16 @@ it('keeps a retry action on temporary version errors after seeing a new build', 
   expect(reload).not.toHaveBeenCalled();
 });
 
+it('shows a temporary wait for a different build during the cooldown, then reopens automatically', async () => {
+  saveUpdateResume('before', 'a', 42);
+  render();
+  await tick(59000);
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.cooldown');
+  expect(reload).not.toHaveBeenCalled();
+  await tick(1600);
+  expect(reload).toHaveBeenCalledOnce();
+});
+
 it('offers retry after an unconfirmed edit and resumes automatically when confirmed', async () => {
   env.pending = true;
   env.confirm.mockResolvedValue(false);
