@@ -12,6 +12,7 @@
 //    한 언어에 키를 추가하면 다른 언어에도 같은 키를 추가해야 한다(i18nCatalog.test.js parity).
 const en = {
   serviceUpdate: {
+    renameFailed: 'Couldn’t save the name. Press Enter to retry or Esc to cancel.',
     moveUp: 'Move notice up',
     moveDown: 'Move notice down',
     unconfirmed: 'We couldn’t confirm your Scrum edits were saved. Keep this page open and try again.',

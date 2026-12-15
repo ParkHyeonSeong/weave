@@ -236,6 +236,49 @@ it('사이드바 이름 편집을 취소하면 요청 없이 해제하고, 저�
   expect(reasons()).toEqual([]);
 });
 
+it.each([['거절', rejected], ['통신 오류', undefined]])('사이드바 이름 저장 %s 시 초안을 유지해 재시도하거나 취소할 수 있다', async (_, response) => {
+  const patch = Promise.withResolvers();
+  const save = vi.fn().mockReturnValueOnce(patch.promise).mockResolvedValueOnce(ok).mockResolvedValue(response);
+  function Sidebar() {
+    const name = useInlineRename(save);
+    return name.editingId ? <input {...name.inputProps} /> : <button onClick={() => name.start(1, 'A')} />;
+  }
+  await render(<Sidebar />);
+  await click('button');
+  await input(find('input'), '새 이름');
+  const editor = find('input');
+  await enter(editor);
+  await act(async () => editor.blur());
+  expect(save).toHaveBeenCalledOnce();
+  await act(async () => patch.resolve(response));
+  expect(find('input')?.value).toBe('새 이름');
+  expect(reasons()).toEqual(['editing']);
+  await enter(find('input'));
+  expect(find('input')).toBeNull();
+  expect(reasons()).toEqual([]);
+  await click('button');
+  await enter(find('input'));
+  await act(async () => { find('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(reasons()).toEqual([]);
+  expect(save).toHaveBeenCalledTimes(3);
+});
+
+it('이전 항목의 이름 저장이 늦게 끝나도 새 편집을 닫지 않는다', async () => {
+  const patch = Promise.withResolvers();
+  function Sidebar() {
+    const name = useInlineRename(() => patch.promise);
+    return <><button onClick={() => name.start(1, 'A')} /><button id="other" onClick={() => name.start(2, 'B')} />
+      {name.editingId && <input {...name.inputProps} />}</>;
+  }
+  await render(<Sidebar />);
+  await click('button');
+  await enter(find('input'));
+  await click('#other');
+  await act(async () => patch.resolve(ok));
+  expect(find('input').value).toBe('B');
+  expect(reasons()).toEqual(['editing']);
+});
+
 it.each(['TaskDetailPanel', 'TaskFullPage'])('%s 제목 편집을 끝내도 저장 거절을 보류하고 재저장하면 해제한다', async view => {
   const patch = Promise.withResolvers();
   axios.patch.mockReturnValueOnce(patch.promise);
