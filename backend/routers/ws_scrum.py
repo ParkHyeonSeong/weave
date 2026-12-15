@@ -7,7 +7,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from config import (JWT_SECRET_KEY, JWT_ALGORITHM, COOKIE_NAME, DEBUG,
                     WS_MAX_MESSAGE_BYTES, WS_MEMBERSHIP_RECHECK_SECS)
 from library.origins import reject_ws_if_forbidden_origin
-from library.ws_collab_manager import scrum_week_collab_manager
+from library.ws_collab_manager import accept_scrum_socket, scrum_week_collab_manager
 from library.ws_manager import schedule_token_expiry_close
 from core.model import scrum_member as member_model
 from core.model import scrum_week as week_model
@@ -49,7 +49,8 @@ async def websocket_scrum_week(ws: WebSocket, board_id: int, week_id: int):
             await ws.close(code=4004, reason="Week not found")
             return
 
-    await ws.accept()
+    if not await accept_scrum_socket(ws):
+        return
 
     # 토큰 만료 직전 서버가 선제 종료 → 클라가 새 쿠키로 재연결(SEC-29)
     expiry_task = schedule_token_expiry_close(ws, payload)

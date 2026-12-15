@@ -1,12 +1,13 @@
 import asyncio
 import logging
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from pycrdt import Doc
 
 from core.model import canvas_page as canvas_page_model
 from core.model import scrum_week as scrum_week_model
 from core.model import scrum_retro as scrum_retro_model
+from library import scrum_cells
 import db_engine as db
 
 logger = logging.getLogger("weave.collab")
@@ -21,6 +22,17 @@ SYNC_UPDATE = 2
 PERSIST_DEBOUNCE_SECS = 30
 
 EMPTY_UPDATE = b'\x00\x00'  # 구조체도 삭제 기록도 없는 Yjs 업데이트 — 한 번도 쓰이지 않은 문서의 전체 상태
+
+
+async def accept_scrum_socket(ws: WebSocket) -> bool:
+    # accept 전 거절하면 브라우저는 4409를 읽지 못한다. 입장·문서 전송은 검사 뒤에만 한다.
+    await ws.accept()
+    versions = ws.query_params.getlist("scrumSchemaVersion")
+    version = scrum_cells.SCRUM_SCHEMA_VERSION
+    if versions == [str(version)] or (not versions and version == 1):
+        return True
+    await ws.close(code=4409, reason="Incompatible Scrum schema")
+    return False
 
 
 def _read_var_uint(data: bytes, offset: int) -> tuple[int, int]:
@@ -82,8 +94,9 @@ class CollabManager:
     """Yjs 협업 룸 매니저. store는 async get_yjs_state(room_id, db, for_update=False) /
     save_yjs_state(room_id, state, db)를 제공한다. 매니저마다 rooms가 격리됨."""
 
-    def __init__(self, store):
+    def __init__(self, store, *, scrum=False):
         self.store = store
+        self.scrum = scrum
         self.rooms: dict[int, Room] = {}
 
     async def join(self, room_id: int, user_id: int, ws: WebSocket,
@@ -201,6 +214,10 @@ class CollabManager:
             except Exception as e:
                 logger.warning("Failed to apply update to room %d: %s",
                                room.room_id, e)
+                if self.scrum:
+                    # 뒤따르는 step 1에 답하면 클라이언트가 이 편집도 반영된 것으로 판단한다.
+                    await sender_ws.close(code=1011, reason="Scrum update failed")
+                    raise WebSocketDisconnect(code=1011) from e
                 return
 
             await self._broadcast(room, sender_ws, data)
@@ -235,6 +252,9 @@ class CollabManager:
     async def _broadcast(self, room: Room, sender_ws: WebSocket,
                          data: bytes):
         """sender_ws를 제외하고 broadcast(None이면 방 전원)"""
+        if self.scrum and data[:2] == bytes([MSG_SYNC, SYNC_STEP2]):
+            # y-websocket은 step 2를 받으면 최초 동기화 완료로 간주한다. 다른 탭·REST의 변경은 update로 전달한다.
+            data = bytes([MSG_SYNC, SYNC_UPDATE]) + data[2:]
         dead = []
         for uid, ws in room.connections:
             if ws == sender_ws:
@@ -379,5 +399,5 @@ class ScrumRetroStore:
 
 
 collab_manager = CollabManager(CanvasPageStore())
-scrum_week_collab_manager = CollabManager(ScrumWeekStore())
-scrum_retro_collab_manager = CollabManager(ScrumRetroStore())
+scrum_week_collab_manager = CollabManager(ScrumWeekStore(), scrum=True)
+scrum_retro_collab_manager = CollabManager(ScrumRetroStore(), scrum=True)

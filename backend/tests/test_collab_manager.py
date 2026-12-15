@@ -1,7 +1,10 @@
 import asyncio
 import contextlib
 import types
+from unittest.mock import AsyncMock
 
+import pytest
+from fastapi import WebSocketDisconnect
 from pycrdt import Doc, Text, XmlElement, XmlFragment, XmlText
 
 from library import ws_collab_manager as cm
@@ -669,3 +672,52 @@ async def test_sync_step1_is_answered_with_step2_then_step1_to_sender_only():
     await mgr.handle_message(1, a, bytes([cm.MSG_SYNC, cm.SYNC_STEP1]) + cm._write_var_uint(len(sv)) + sv)
     assert [m[:2] for m in a.sent] == [bytes([cm.MSG_SYNC, cm.SYNC_STEP2]), bytes([cm.MSG_SYNC, cm.SYNC_STEP1])]
     assert b.sent == []
+
+
+@pytest.mark.parametrize("manager", [cm.scrum_week_collab_manager, cm.scrum_retro_collab_manager])
+@pytest.mark.parametrize("subtype", [cm.SYNC_UPDATE, cm.SYNC_STEP2])
+async def test_scrum_apply_failure_ends_connection_before_queued_probe(monkeypatch, manager, subtype):
+    ws = FakeWS()
+    ws.close = AsyncMock()
+    monkeypatch.setattr(manager, "rooms", {1: cm.Room(1, Doc())})
+    # 유효하지 않은 Yjs 본문 바로 뒤에 확인 요청이 줄 서 있다.
+    with pytest.raises(WebSocketDisconnect):
+        await manager.handle_message(1, ws, bytes([cm.MSG_SYNC, subtype, 1, 255]))
+        await manager.handle_message(1, ws, cm._encode_state_vector(Doc()))
+    ws.close.assert_awaited_once()
+    assert ws.sent == []
+    assert not manager.rooms[1].dirty
+
+
+@pytest.mark.parametrize("manager", [cm.scrum_week_collab_manager, cm.scrum_retro_collab_manager])
+async def test_scrum_broadcasts_do_not_signal_initial_sync(monkeypatch, manager):
+    store = TxStore()
+    monkeypatch.setattr(manager, "store", store)
+    monkeypatch.setattr(manager, "rooms", {})
+    a, b = FakeWS(), FakeWS()
+    await manager.join(1, 1, a, None)
+    await manager.join(1, 2, b, None)
+    try:
+        other = Doc()
+        _write_hi(other)
+        await manager.handle_message(1, a, cm._encode_update(other))
+        await manager.apply_external_mutation(1, _write_hi, None)
+        assert [m[:2] for m in b.sent] == [bytes([cm.MSG_SYNC, cm.SYNC_UPDATE])] * 2
+        await manager.handle_message(1, b, cm._encode_state_vector(Doc()))
+        assert [m[1] for m in b.sent[2:]] == [cm.SYNC_STEP2, cm.SYNC_STEP1]
+    finally:
+        await _settle(manager, store)
+
+
+async def test_canvas_keeps_existing_error_and_broadcast_behavior():
+    store = TxStore()
+    manager = cm.CollabManager(store)
+    a, b = FakeWS(), FakeWS()
+    await manager.join(1, 1, a, None)
+    await manager.join(1, 2, b, None)
+    try:
+        await manager.handle_message(1, a, bytes([cm.MSG_SYNC, cm.SYNC_UPDATE, 1, 255]))
+        await manager.apply_external_mutation(1, _write_hi, None)
+        assert b.sent[0][1] == cm.SYNC_STEP2
+    finally:
+        await _settle(manager, store)
