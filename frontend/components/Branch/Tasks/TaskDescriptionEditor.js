@@ -15,6 +15,7 @@ import RawModeBadge from '@/components/common/RawModeBadge';
 import { useRawMode } from '@/library/rawMode';
 import { useUpdateBlocker } from '@/library/updateSafety';
 import { WEAVE_CORE_EXTENSION_OPTIONS } from '@/library/editorCoreOptions';
+import { TaskSaveRecovery, useTaskDraftSave } from './TaskSaveRecovery';
 
 // 슬래시 메뉴는 편집기에 포커스를 둔다. 별도 입력창으로 이동할 때만 저장을 미룬다.
 function hasPopupInput(state) {
@@ -24,10 +25,10 @@ function hasPopupInput(state) {
     mathEditPluginKey.getState(state)?.active;
 }
 
-export default function TaskDescriptionEditor({ content, onSave, branchId }) {
+export default function TaskDescriptionEditor({ content, onSave, onClose, branchId }) {
   useUpdateBlocker('editing', true);
   const { t } = useTranslation();
-  const savedRef = useRef(false);
+  const { changed, save, failed, cancel } = useTaskDraftSave(content ?? null, onSave, onClose);
   const richRef = useRef(null); // 원문 모드 동안 숨겨 두는 일반 모드 편집기 영역
 
   const extensions = useMemo(
@@ -40,6 +41,7 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
     immediatelyRender: false,
     extensions,
     content: content || '',
+    onUpdate: changed,
   });
 
   // 칩 하이드레이션: 마운트 직후 + 탭 내 태스크 변경 시
@@ -58,18 +60,12 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
       // raw 전환으로 EditorContent가 숨겨질 때의 blur — 저장은 raw 쪽 blur가 담당
       if (isRawRef.current) return;
       if (hasPopupInput(editor.state)) return;
-      if (savedRef.current) return;
-      savedRef.current = true;
-      if (editor.isEmpty) {
-        onSave(null);
-      } else {
-        onSave(editor.getHTML());
-      }
+      save(editor.isEmpty ? null : editor.getHTML());
     };
 
     editor.on('blur', handleBlur);
     return () => editor.off('blur', handleBlur);
-  }, [editor, onSave]);
+  }, [editor, save, isRawRef]);
 
   // 외부 클릭으로 팝업이 dismiss되면 포커스가 에디터로 돌아오지 않아 blur 저장이
   // 영영 안 일어난다. 팝업 활성→비활성 전환을 감지해, 한 틱 뒤에도 에디터가
@@ -86,16 +82,15 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
       // 이미 false로 내려가 있어 무력하므로, 예약 여부를 여기서 동기적으로 가른다.
       if (wasPopupActive && !popupActive && !isRawRef.current) {
         setTimeout(() => {
-          if (editor.isDestroyed || editor.isFocused || savedRef.current || isRawRef.current) return;
-          savedRef.current = true;
-          onSave(editor.isEmpty ? null : editor.getHTML());
+          if (editor.isDestroyed || editor.isFocused || isRawRef.current) return;
+          save(editor.isEmpty ? null : editor.getHTML());
         }, 0);
       }
       wasPopupActive = popupActive;
     };
     editor.on('transaction', handleTransaction);
     return () => editor.off('transaction', handleTransaction);
-  }, [editor, onSave]);
+  }, [editor, save, isRawRef]);
 
   // raw 상태 blur → parse → onSave(html). 기존 blur 자동저장 시맨틱 유지.
   const handleRawBlur = useCallback(() => {
@@ -104,14 +99,23 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
     // exitRaw는 이미 isRawRef.current를 동기적으로 false로 내려놓으므로, 그 시점엔
     // 라운드트립일 뿐 저장 대상이 아니다(exitRaw는 setContent만, 저장 안 함).
     if (!isRawRef.current) return;
-    if (savedRef.current) return;
     const res = parseCurrentRaw();
     if (!res.ok) return; // 파싱 실패(방어) — 저장 차단, RawModeBadge가 표시, raw 텍스트 보존
-    savedRef.current = true;
-    onSave(res.html); // null = 빈 문서 (기존 editor.isEmpty → onSave(null)과 동일)
-  }, [parseCurrentRaw, onSave]);
+    save(res.html);
+  }, [parseCurrentRaw, save, isRawRef]);
+
+  const onRawChange = useCallback((...args) => {
+    changed();
+    handleRawChange(...args);
+  }, [changed, handleRawChange]);
 
   if (!editor) return null;
+
+  const retry = () => {
+    if (!isRawRef.current) return save(editor.isEmpty ? null : editor.getHTML(), true);
+    const res = parseCurrentRaw();
+    if (res.ok) return save(res.html, true);
+  };
 
   return (
     // data-scroll-top-avoid: 맨 위로 버튼이 편집기·툴바를 덮을 자리에 오면 숨는다
@@ -127,7 +131,7 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
         <RawMarkdownEditor
           key={session}
           value={rawText}
-          onChange={handleRawChange}
+          onChange={onRawChange}
           onBlur={handleRawBlur}
           placeholder={t('branchTasks.rawEditor.markdownPlaceholder', { placeholder: t('branchTasks.detail.addDescription') })}
           hiddenRef={richRef}
@@ -136,6 +140,7 @@ export default function TaskDescriptionEditor({ content, onSave, branchId }) {
       <div ref={richRef} style={{ display: isRaw ? 'none' : undefined }}>
         <EditorContent editor={editor} className="TaskDescEditor__Content" />
       </div>
+      {failed && <TaskSaveRecovery onRetry={retry} onCancel={cancel} />}
     </div>
   );
 }

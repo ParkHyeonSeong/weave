@@ -342,7 +342,7 @@ describe('상세 최초 로드', () => {
     expect(deadPanel()).toBe(false);
   });
 
-  // createLabel은 POST → fetchOptions → PATCH 여러 await 뒤에 직접 순번을 claim한다.
+  // createLabel은 POST가 끝난 뒤 라벨 연결을 시작하면서 순번을 가져간다.
   // A에서 시작한 이 작업이 B 전환 후에 그 지점에 도달해도 B 요청을 무효화하면 안 된다.
   it('await 이후에 순번을 claim하는 stale 작업이 B 요청을 무효화하지 않는다', async () => {
     await mount(55);

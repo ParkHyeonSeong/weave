@@ -1,11 +1,20 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { axios } from '@/library/_axios';
 import { getErrorCode, getError } from '@/library/errorCode';
 import { errorText } from '@/library/errorText';
 import { labelSaveFailure } from '@/library/labelEdit';
 import { showToast } from '@/components/Layout/Toast';
-import useSaveBlocker from './useSaveBlocker';
+import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
+import { sessionUser } from './useUpdateTransition';
+
+// 패널이 닫혀도 시작한 저장과 서버 값 확인까지는 전환을 기다린다.
+function withSaving(save) {
+  return async (...args) => {
+    const finish = beginUpdateBlock('saving');
+    try { return await save(...args); } finally { finish(); }
+  };
+}
 
 /**
  * 서버 스냅샷에 "진행 중인 하위태스크 상태"를 덮어씌운다.
@@ -93,13 +102,8 @@ export default function useTaskDetail(branchId, taskId) {
   const inFlightSubtaskStatus = useRef(new Map());
   const inFlightSubtaskPatches = useRef(0);
 
-  // 진행 중인 낙관 저장(필드·라벨·담당자)의 오버레이 { 'priority' | 'cf:12' | 'labels' | 'assignees' … ->
-  // { apply, committedAt } }와 지금까지 나간 상세 GET 수. 저장 두 개가 겹치면 먼저 끝난 쪽의 재조회가 다른 쪽의
-  // 커밋 전 스냅샷을 받는다 — 그대로 적용하면 그 값이 옛 값으로 돌아가고, 늦게 끝난 쪽의 재조회는 순번에 밀려
-  // 폐기돼 화면이 서버와 어긋난 채 남는다. 그래서 커밋 뒤에 나간 GET이 적용될 때까지 저장 값이 모든 스냅샷을
-  // 이긴다(mergeInFlightFields). 태스크를 갈아타면 Map을 새로 갈아끼운다 — 이전 화면의 저장은 시작 때 잡은
-  // Map과 달라진 것으로 물러난다.
-  const inFlightFields = useRef(new Map());
+  // 다른 필드의 저장 직후에 받은 스냅샷에는 아직 이 필드의 변경이 없을 수 있다.
+  // 커밋 뒤에 시작한 상세 GET이 적용될 때까지 owner.fields의 표시값을 우선한다.
   const detailGetsIssued = useRef(0);
 
   // 현재 taskId의 task가 화면에 올라왔는지. 최초 로드 전에는 (a) 백그라운드 재조회가
@@ -120,14 +124,18 @@ export default function useTaskDetail(branchId, taskId) {
   // A 콜백은 A owner의 순번만 올리고 B 요청은 B owner의 순번과만 비교하므로, stale 작업이
   // 어느 claim 경로(resync·최초 GET·수렴 GET·필드·담당자·라벨·createLabel의 늦은 claim)로
   // 들어와도 현재 화면을 건드릴 수 없다. 같은 owner 안의 순서 보호는 그대로다.
+  const owner = useMemo(() => ({
+    branchId, taskId, seq: 0, lastWriteAt: 0, fields: new Map(),
+  }), [branchId, taskId]);
   const ownerRef = useRef(null);
-  if (!ownerRef.current
-    || ownerRef.current.branchId !== branchId
-    || ownerRef.current.taskId !== taskId) {
-    ownerRef.current = { branchId, taskId, seq: 0 };
-  }
-  const owner = ownerRef.current;
-  const trackSave = useSaveBlocker(owner);
+  useLayoutEffect(() => {
+    ownerRef.current = owner;
+    return () => { ownerRef.current = null; };
+  }, [owner]);
+  const [uncheckedOwner, setUncheckedOwner] = useState(null);
+  const [uncheckedLabels, setUncheckedLabels] = useState(null);
+  const needsCheck = uncheckedOwner === owner || uncheckedLabels === owner;
+  useUpdateBlocker('failed', needsCheck);
   // 최초 GET이 진행 중일 때 들어온 외부 task:updated. 지금 재조회하면 최초 GET을 폐기시키므로
   // 버리지 말고 적어 뒀다가, 최초 GET이 정리된 뒤 딱 한 번 수렴시킨다.
   const pendingResync = useRef(false);
@@ -141,8 +149,7 @@ export default function useTaskDetail(branchId, taskId) {
   // silent=true: 변경 저장 후 백그라운드 재동기화용. 스켈레톤/에러로 패널을 갈아끼우지 않아
   // 인라인 편집(서브담당자 멀티선택 등) 중 열린 드롭다운/포커스가 유지된다.
   // seq: 전달 시, 응답 도착 시점에 더 최신 재동기화가 시작됐다면(seq != 현재) 결과를 폐기한다.
-  // 반환값: 이 응답이 실제로 반영됐는지(폐기·실패면 false) — 수렴 재조회가 오버레이를
-  // 비워도 되는지 판단하는 데 쓴다.
+  // 적용한 서버 원본을 반환한다(폐기·실패면 false). 낙관적 값은 저장 확인에 쓸 수 없다.
   const fetchTask = useCallback(async ({ silent = false, seq } = {}) => {
     if (!branchId || !taskId) return false;
     // 이 콜백을 만든 화면이 아직 현재 화면인가. 아래 모든 상태 변경이 이 게이트를 통과해야 한다.
@@ -162,12 +169,19 @@ export default function useTaskDetail(branchId, taskId) {
         if (res.data.status) {
           // 진행 중인 하위태스크·필드 값이 스냅샷을 이긴다 — 커밋 전 상태로 되돌리지 않기 위해.
           const merged = mergeInFlightSubtasks(res.data.task, inFlightSubtaskStatus.current);
-          setTask(mergeInFlightFields(merged.task, inFlightFields.current, issued));
+          // 저장 거절 시 되돌릴 기준에는 낙관적으로 표시한 값이나 커밋 전 조회를 섞지 않는다.
+          if (issued > owner.lastWriteAt) owner.confirmed = res.data.task;
+          setTask(mergeInFlightFields(merged.task, owner.fields, issued));
           setError(null); // 이 화면의 성공은 앞선 실패가 남긴 에러를 정리한다
           hasTaskRef.current = true;
           // 서버가 이미 같은 값을 주는 committed 항목은 역할이 끝났다 — 항목 단위로만 제거.
           merged.settled.forEach((id) => inFlightSubtaskStatus.current.delete(id));
-          applied = true;
+          // 응답이 끊기기 전에 이미 요청한 스냅샷은 저장 결과를 확인해 주지 못한다.
+          if (owner.checkAfter != null && issued > owner.checkAfter) {
+            owner.checkAfter = null;
+            setUncheckedOwner(null);
+          }
+          applied = res.data.task;
         } else if (!silent || !hasTaskRef.current) {
           setError(getErrorCode(res.data) ?? 'UNKNOWN_ERROR');
         }
@@ -191,6 +205,41 @@ export default function useTaskDetail(branchId, taskId) {
     return fetchTask({ silent: true, seq });
   }, [fetchTask, owner]);
 
+  // 응답을 잃은 변경은 서버에 적용됐을 수도 있다. 상세 조회도 실패하면
+  // 사용자가 쓰기 요청을 반복하지 않고 이 화면에서 다시 확인할 수 있게 한다.
+  const verifySave = async () => {
+    if (owner !== ownerRef.current) return false;
+    owner.checkAfter = detailGetsIssued.current;
+    const serverTask = await resync();
+    if (owner === ownerRef.current && owner.checkAfter != null) setUncheckedOwner(owner);
+    return serverTask;
+  };
+
+  // 라벨 생성 POST의 응답이 끊기면 아직 태스크에 연결되지 않아 상세 GET에는 나타나지 않는다.
+  const verifyLabels = async (created) => {
+    try {
+      const res = await axios.get(`/branches/${branchId}/labels`);
+      if (owner !== ownerRef.current) return;
+      if (res.data.status && Array.isArray(res.data.labels)) {
+        setLabels(res.data.labels);
+        setUncheckedLabels(null);
+        return;
+      }
+    } catch {}
+    if (owner !== ownerRef.current) return;
+    // 생성이 확정된 경우 목록 조회가 실패해도 같은 라벨을 다시 만들 필요가 없다.
+    if (created) {
+      setLabels(prev => prev.some(l => l.label_id === created.label_id) ? prev : [...prev, created]);
+    } else {
+      setUncheckedLabels(owner);
+    }
+  };
+
+  const recheckSave = withSaving(async () => {
+    if (uncheckedLabels === owner) await verifyLabels();
+    if (uncheckedOwner === owner) await resync();
+  });
+
   // 자식 섹션(하위태스크 생성 등)이 직접 낸 변경 뒤의 단일 재동기화 경로.
   // 섹션이 스스로 task:updated를 쏘면 이 훅의 리스너가 받아 두 번째 GET을 내므로,
   // 재동기화와 외부 알림을 여기서 한 번에 처리한다.
@@ -213,11 +262,11 @@ export default function useTaskDetail(branchId, taskId) {
       if (sprintRes.data.status) setSprints(sprintRes.data.sprints);
       if (epicRes.data.status) setEpics(epicRes.data.epics);
       if (memberRes.data.status) setMembers(memberRes.data.members);
-      if (labelRes.data.status) setLabels(labelRes.data.labels);
+      if (labelRes.data.status && owner === ownerRef.current) setLabels(labelRes.data.labels);
       if (wsRes.data.status) setWorkflowStatuses(wsRes.data.statuses);
       if (typeRes.data.status) setTaskTypes(typeRes.data.task_types);
     } catch {}
-  }, [branchId]);
+  }, [branchId, owner]);
 
   // task type에 따라 custom fields 가져오기
   const fetchCustomFields = useCallback(async () => {
@@ -243,7 +292,6 @@ export default function useTaskDetail(branchId, taskId) {
     pendingResync.current = false;
     inFlightSubtaskStatus.current = new Map(); // 세대 격리 — 이전 화면의 항목을 새 Map으로 떼어낸다
     inFlightSubtaskPatches.current = 0;
-    inFlightFields.current = new Map();
     setTask(null);
     fetchTask({ seq }).then(() => {
       // 최초 GET이 진행 중일 때 들어온 알림을 여기서 딱 한 번 소화한다. 최초 응답이 이미
@@ -295,47 +343,77 @@ export default function useTaskDetail(branchId, taskId) {
   // 실패(200 + {status:false} / 네트워크)는 반영을 되돌리고 토스트로 알린다. 되돌리기는 이 화면이
   // 아직 현재 화면일 때만 하고, revert는 값이 아직 이 저장이 넣은 그대로일 때만 되돌린다 —
   // 그 사이 같은 필드를 다시 바꿨다면 새 변경이 이긴다.
-  // 저장 값은 오버레이(inFlightFields)에 올려, 커밋 뒤에 나간 GET이 적용될 때까지 다른 재조회(겹친 다른
+  // 저장 값은 오버레이(owner.fields)에 올려, 커밋 뒤에 나간 GET이 적용될 때까지 다른 재조회(겹친 다른
   // 저장의 재조회 등)의 스냅샷을 이긴다. 같은 필드를 다시 바꾸면 항목이 교체돼 새 변경만 남는다.
-  // 라벨·담당자도 이 경로로 저장한다(notify: false — 실패는 예전처럼 알리지 않고 되돌린 뒤 서버 값으로 맞춘다).
-  const saveOptimistic = async ({ key, apply, revert, request, notify = true }) => {
+  const saveOptimistic = withSaving(async ({ key, apply, revert, request, matches }) => {
     const seq = ++owner.seq; // 늦게 도착한 이전 재동기화가 낙관 반영을 덮지 못하게 한다
-    const overlay = inFlightFields.current; // 시작 때의 Map — 태스크를 갈아타면 교체되므로 세대 판별도 겸한다
+    const overlay = owner.fields;
+    const previous = overlay.get(key)?.pending;
     const entry = { apply, committedAt: null };
+    // 이전 패널에서 제출한 후속 저장은 해당 태스크로 보내되 새 패널에 낙관 반영하지 않는다.
     overlay.set(key, entry);
-    setTask((prev) => (prev ? apply(prev) : prev));
-    let failure = null;
-    try {
-      const res = await trackSave(key, request());
-      // 컨트롤러 검증 실패는 200 + {status:false} (silent-200 계약) — 호출부에서 확인
-      if (!res.data.status) failure = getError(res.data);
-    } catch {
-      failure = { network: true };
-    }
-    const ours = overlay === inFlightFields.current && overlay.get(key) === entry;
+    if (owner === ownerRef.current) setTask((prev) => (prev ? apply(prev) : prev));
+    // UI는 최신 선택을 즉시 보여 주되 같은 필드의 쓰기만 순차 실행한다.
+    // 응답 순번만 비교하면 서버의 최종값이 앞선 선택으로 되돌아갈 수 있다.
+    const write = async () => {
+      let unconfirmed = false;
+      if (previous) {
+        const userId = sessionUser();
+        const priorFailure = await previous;
+        if (sessionUser() !== userId) return { cancelled: true };
+        // 후속 저장도 거절되면 응답을 놓친 앞선 값까지 서버에서 확인해야 한다.
+        unconfirmed = priorFailure?.unconfirmed;
+      }
+      try {
+        const res = await request();
+        if (!res.data.status) return { ...getError(res.data), unconfirmed };
+        owner.confirmed = apply(owner.confirmed);
+        owner.lastWriteAt = detailGetsIssued.current;
+        return null;
+      } catch {
+        return { network: true, unconfirmed: true };
+      }
+    };
+    entry.pending = write();
+    const failure = await entry.pending;
+    entry.pending = null;
+    const ours = owner === ownerRef.current && overlay.get(key) === entry;
     if (failure) {
-      if (ours) overlay.delete(key);
-      if (owner === ownerRef.current) setTask((prev) => (prev ? revert(prev) : prev));
-      if (notify) notifySaveFailed(failure);
+      if (ours) {
+        overlay.delete(key);
+        const confirmed = owner.confirmed;
+        setTask((prev) => (prev ? revert(prev, confirmed) : prev));
+        if (failure.unconfirmed) {
+          const serverTask = await verifySave();
+          if (failure.network && serverTask && matches?.(serverTask)) {
+            emitTaskUpdated();
+            return true;
+          }
+        }
+      }
+      if (failure.cancelled) return false;
+      if (owner === ownerRef.current) notifySaveFailed(failure);
+      if (failure.unconfirmed) return false;
     } else if (ours) {
       entry.committedAt = detailGetsIssued.current; // 이제부터 나가는 GET은 이 커밋을 담는다
     }
-    // 서버가 채우는 값(스프린트·에픽 이름 등)이나 실패 뒤의 서버 값을 조용히 받아 온다. 순번은 시작할 때 잡은
+    // 서버가 채우는 값(스프린트·에픽 이름 등)이나 거절 뒤의 서버 값을 조용히 받아 온다. 순번은 시작할 때 잡은
     // 것이다 — 그 뒤에 시작한 다른 저장(필드·담당자·라벨)이 있으면 그 저장의 재조회가 이기고 이 재조회는
     // 버려진다. 여기서 순번을 새로 잡으면 진행 중인 담당자·라벨 저장의 마지막 재조회를 버리게 된다(그 값은
     // 오버레이가 없어 옛 스냅샷으로 남는다). 버려져도 이 저장의 값은 오버레이가 지킨다.
     await fetchTask({ silent: true, seq });
     if (!failure) emitTaskUpdated();
-  };
+    return !failure;
+  });
 
   // 필드 업데이트 (즉시 반영 + 자동 저장 + 조용한 재동기화)
   const updateField = async (field, value) => {
     if (!task) return;
-    const prevValue = task[field];
-    await saveOptimistic({
+    return saveOptimistic({
       key: field,
+      matches: (server) => (server[field] ?? null) === value,
       apply: (prev) => ({ ...prev, [field]: value }),
-      revert: (prev) => (prev[field] === value ? { ...prev, [field]: prevValue } : prev),
+      revert: (prev, confirmed) => (prev[field] === value ? { ...prev, [field]: confirmed[field] } : prev),
       request: () => axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, { [field]: value }),
     });
   };
@@ -345,12 +423,12 @@ export default function useTaskDetail(branchId, taskId) {
   const updateCustomField = async (fieldId, value) => {
     if (!task) return;
     const key = String(fieldId);
-    const prevValue = task.custom_fields?.[key];
     const withValue = (prev, v) => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [key]: v } });
-    await saveOptimistic({
+    return saveOptimistic({
       key: `cf:${key}`,
+      matches: (server) => (server.custom_fields?.[key] ?? null) === value,
       apply: (prev) => withValue(prev, value),
-      revert: (prev) => (prev.custom_fields?.[key] === value ? withValue(prev, prevValue) : prev),
+      revert: (prev, confirmed) => (prev.custom_fields?.[key] === value ? withValue(prev, confirmed.custom_fields?.[key]) : prev),
       request: () => axios.patch(
         `/branches/${branchId}/tasks/${task.task_id}/custom-fields`,
         { field_id: fieldId, value },
@@ -365,12 +443,11 @@ export default function useTaskDetail(branchId, taskId) {
   // 섹션 안에 별도 오버레이를 두면 행만 바뀌고 제목 배지는 이전 값을 보여주게 된다.
   //
   // 실패(200 + {status:false} / 네트워크)는 그 행만 이전 상태로 되돌리고 코드를 반환한다.
-  // 실패 시엔 재조회하지 않는다 — 서버 값이 곧 prevStatus이기 때문.
+  // 통신 오류는 서버에 변경이 반영됐을 수 있어 다시 확인한다.
   //
-  // 여러 행을 동시에 바꾸면 PATCH 완료 순서가 뒤집힐 수 있으므로, 재조회는 진행 중인
-  // PATCH가 전부 끝난 뒤 마지막 한 번만 낸다. 그 사이 나가는 다른 재조회(외부 이벤트·
-  // 담당자/라벨 변경 등)는 오버레이 병합으로 진행 중인 행을 건드리지 못한다.
-  const updateSubtaskStatus = async (subtaskId, nextStatus) => {
+  // 정상 응답은 PATCH가 전부 끝난 뒤 한 번만 재조회한다. 그 사이의 다른 재조회
+  // (통신 오류 확인·외부 이벤트 등)는 오버레이 병합으로 진행 중인 행을 건드리지 못한다.
+  const updateSubtaskStatus = withSaving(async (subtaskId, nextStatus) => {
     const row = (task?.subtasks || []).find((s) => s.task_id === subtaskId);
     if (!row) return { ok: false, code: 'NOT_FOUND', category: 'not_found' };
     if (row.status === nextStatus) return { ok: true };
@@ -391,7 +468,7 @@ export default function useTaskDetail(branchId, taskId) {
 
     let failure = null;
     try {
-      const res = await trackSave(`subtask:${subtaskId}`, axios.patch(`/branches/${branchId}/tasks/${subtaskId}`, { status: nextStatus }));
+      const res = await axios.patch(`/branches/${branchId}/tasks/${subtaskId}`, { status: nextStatus });
       if (!res.data.status) {
         // 컨트롤러 검증 실패는 200 + {status:false} (silent-200 계약) — 호출부에서 확인
         const err = getError(res.data);
@@ -411,38 +488,41 @@ export default function useTaskDetail(branchId, taskId) {
     const stillOurs = overlay.get(subtaskId) === entry;
     if (failure) {
       // 실패한 행만 이전 상태로 — 함께 진행 중인 다른 행의 값은 오버레이에 그대로 남는다.
-      if (stillOurs) overlay.delete(subtaskId);
-      setRowStatus(prevStatus);
+      if (stillOurs) {
+        overlay.delete(subtaskId);
+        setRowStatus(prevStatus);
+      }
     } else if (stillOurs) {
       // 커밋됨 — 이제부터는 서버가 같은 값을 주는 스냅샷을 만나면 오버레이에서 빠질 수 있다.
       entry.committed = true;
     }
 
     inFlightSubtaskPatches.current -= 1;
-    if (inFlightSubtaskPatches.current === 0 && overlay.size > 0) {
-      // 배치의 마지막 PATCH가 끝났다. 다른 화면(목록·보드) 갱신 알림도 여기서 한 번만 쏜다 —
-      // PATCH마다 쏘면 리스너 9곳이 행 수만큼 재조회해 배치로 묶은 이득이 상쇄된다.
-      // 자기 리스너는 origin으로 무시하므로 중복 GET이 되지 않는다.
-      emitTaskUpdated();
-      // 모든 커밋이 끝난 뒤에 나가는 authoritative 재조회.
+    const verify = stillOurs && failure?.code === 'NETWORK_ERROR';
+    const batchDone = inFlightSubtaskPatches.current === 0 && overlay.size > 0;
+    if (batchDone || verify) {
+      // 정상 저장 알림도 배치마다 한 번만 낸다. 마지막 응답을 놓쳤다면 같은 조회로 확인한다.
+      if (batchDone) emitTaskUpdated();
       // 이 GET이 수렴시킬 수 있는 것은 "발행 시점에 이미 committed였던" 항목뿐이므로 그것만
       // 캡처한다. GET이 대기하는 동안 시작된 PATCH의 항목은 캡처에 없어 건드리지 못한다.
       const converging = [];
-      overlay.forEach((e, id) => { if (e.committed) converging.push([id, e]); });
-      const seq = ++owner.seq;
-      const applied = await fetchTask({ silent: true, seq });
-      if (applied) {
+      if (batchDone) overlay.forEach((e, id) => { if (e.committed) converging.push([id, e]); });
+      const server = verify ? await verifySave() : await resync();
+      if (server) {
         // 캡처한 그 항목이 아직 그대로인 것만 제거 — 그 사이 같은 행이 다시 바뀌었다면
         // 항목이 교체돼 살아남는다. 적용되지 못했다면(더 최신 재조회가 순번을 가져감)
         // 항목을 유지하고, 이후 스냅샷이 같은 값을 주는 순간 settled로 정리된다.
         converging.forEach(([id, capturedEntry]) => {
           if (overlay.get(id) === capturedEntry) overlay.delete(id);
         });
+        if (verify && server.subtasks?.some((item) => item.task_id === subtaskId && item.status === nextStatus)) {
+          if (!batchDone) emitTaskUpdated();
+          return { ok: true };
+        }
       }
     }
-
     return failure ?? { ok: true };
-  };
+  });
 
   // 담당자 업데이트
   const updateAssignees = async (mainId, subIds) => {
@@ -454,65 +534,73 @@ export default function useTaskDetail(branchId, taskId) {
       ...(mainId ? [enrich(mainId, 'main')] : []),
       ...subIds.map((id) => enrich(id, 'sub')),
     ];
-    const prevAssignees = task.assignees;
     // 필드와 같은 저장 경로다 — 겹친 필드 저장의 재조회(커밋 전 스냅샷)가 이 선택을 지우지 못하게 오버레이에 올린다.
     await saveOptimistic({
       key: 'assignees',
       apply: (prev) => ({ ...prev, assignees: optimistic }),
-      revert: (prev) => (prev.assignees === optimistic ? { ...prev, assignees: prevAssignees } : prev),
+      revert: (prev, confirmed) => (prev.assignees === optimistic ? { ...prev, assignees: confirmed.assignees } : prev),
       request: () => axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, {
         assignees: { main: mainId || null, sub: subIds },
       }),
-      notify: false,
+      matches: (server) => server.assignees?.length === optimistic.length && optimistic.every(
+        (item) => server.assignees.some((a) => a.user_id === item.user_id && a.role === item.role),
+      ),
     });
   };
 
-  // 라벨 토글
-  const toggleLabel = async (labelId) => {
-    if (!task) return;
-    const currentIds = (task.labels || []).map((l) => l.label_id);
-    const newIds = currentIds.includes(labelId)
-      ? currentIds.filter((id) => id !== labelId)
-      : [...currentIds, labelId];
-    // 낙관적 반영: 패널 재로딩 없이 즉시 칩을 추가/제거해 라벨 드롭다운을 연 채로 연속 토글할 수 있고,
-    // 직전 토글이 재동기화 전에 유실되는 레이스도 막는다. labels(전체)에서 라벨 객체를 보강.
-    const optimistic = newIds.map((id) => labels.find((l) => l.label_id === id)).filter(Boolean);
-    const prevLabels = task.labels;
-    // 필드와 같은 저장 경로다 — 겹친 필드 저장의 재조회(커밋 전 스냅샷)가 이 토글을 지우지 못하게 오버레이에 올린다.
-    await saveOptimistic({
+  // 라벨은 전체 목록을 교체한다. 생성 응답을 기다리는 동안 바뀐 선택도 함께 보낸다.
+  const selectedLabels = () => {
+    const pending = owner.fields.get('labels');
+    return (pending ? pending.apply(owner.confirmed) : owner.confirmed)?.labels ?? [];
+  };
+  const saveLabels = (optimistic) => {
+    const newIds = optimistic.map((l) => l.label_id);
+    return saveOptimistic({
       key: 'labels',
       apply: (prev) => ({ ...prev, labels: optimistic }),
-      revert: (prev) => (prev.labels === optimistic ? { ...prev, labels: prevLabels } : prev),
+      revert: (prev, confirmed) => (prev.labels === optimistic ? { ...prev, labels: confirmed.labels } : prev),
       request: () => axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, { label_ids: newIds }),
-      notify: false,
+      matches: (server) => server.labels?.length === newIds.length && server.labels.every((l) => newIds.includes(l.label_id)),
     });
   };
 
-  // 라벨 생성 후 태스크에 할당
-  const createLabel = async (labelName, color) => {
-    if (!task || !labelName.trim()) return;
-    const createAndAssign = async () => {
-      const body = { label_name: labelName.trim() };
-      if (color) body.color = color;
-      const res = await axios.post(`/branches/${branchId}/labels`, body);
-      if (!res.data.status) return res;
-      await fetchOptions();
-      const currentIds = (task.labels || []).map((l) => l.label_id);
-      return axios.patch(`/branches/${branchId}/tasks/${task.task_id}`, {
-        label_ids: [...currentIds, res.data.label_id],
-      });
-    };
-    try {
-      const patchRes = await trackSave('labels', createAndAssign());
-      if (patchRes.data.status) {
-        // 생성 직후 다른 라벨을 빠르게 토글하는 경우를 대비해 toggleLabel/updateAssignees와 같은 seq 규약에 합류
-        // (여러 await 뒤의 늦은 claim이지만 owner.seq라 떠난 화면의 요청만 무효화한다)
-        const seq = ++owner.seq;
-        await fetchTask({ silent: true, seq });
-        emitTaskUpdated();
-      }
-    } catch {}
+  const toggleLabel = async (labelId) => {
+    if (!task) return;
+    const selected = selectedLabels();
+    if (selected.some(l => l.label_id === labelId)) {
+      return saveLabels(selected.filter(l => l.label_id !== labelId));
+    }
+    const label = labels.find(l => l.label_id === labelId);
+    if (label) return saveLabels([...selected, label]);
   };
+
+  const createLabel = withSaving(async (labelName, color) => {
+    if (!task || !labelName.trim()) return;
+    if (uncheckedLabels === owner) return verifyLabels();
+    const userId = sessionUser();
+    const body = { label_name: labelName.trim() };
+    if (color) body.color = color;
+    let res;
+    try {
+      res = await axios.post(`/branches/${branchId}/labels`, body);
+    } catch {
+      if (owner !== ownerRef.current) return;
+      await verifyLabels();
+      if (owner === ownerRef.current) notifySaveFailed({ network: true });
+      return;
+    }
+    if (!res.data.status) {
+      if (owner === ownerRef.current) notifySaveFailed(getError(res.data));
+      return;
+    }
+    const created = { ...body, label_id: res.data.label_id };
+    if (owner === ownerRef.current) await verifyLabels(created);
+    if (sessionUser() !== userId) return;
+    const selected = selectedLabels();
+    if (!selected.some(l => l.label_id === created.label_id)) {
+      await saveLabels([...selected, created]);
+    }
+  });
 
   // 라벨 이름·색 수정 — 결과를 돌려준다({ ok:true } | { ok:false, code, category, network }).
   // 편집창이 실패를 그 자리에 보이고 초안을 지키려면 성공·실패를 알아야 한다(예전엔 실패를 삼켰다).
@@ -579,6 +667,8 @@ export default function useTaskDetail(branchId, taskId) {
     workflowStatuses,
     taskTypes,
     customFields,
+    needsCheck,
+    recheckSave,
     refreshTask,
     updateField,
     updateCustomField,

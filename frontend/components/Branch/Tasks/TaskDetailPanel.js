@@ -8,7 +8,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
-import { useUpdateBlocker } from '@/library/updateSafety';
+import { TaskTitle, TaskSaveRecovery } from './TaskSaveRecovery';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
@@ -53,7 +53,7 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
   const {
     task, loading, error, sprints, epics, members, labels,
     workflowStatuses: hookStatuses, taskTypes: hookTaskTypes, customFields,
-    refreshTask, updateField, updateCustomField, updateSubtaskStatus, updateAssignees, toggleLabel, createLabel, updateLabel, deleteLabel, handleDelete, handleSelectChange,
+    refreshTask, needsCheck, recheckSave, updateField, updateCustomField, updateSubtaskStatus, updateAssignees, toggleLabel, createLabel, updateLabel, deleteLabel, handleDelete, handleSelectChange,
   } = useTaskDetail(branchId, taskSummary?.task_id);
 
   const workflowStatuses = (externalStatuses && externalStatuses.length > 0) ? externalStatuses : hookStatuses;
@@ -86,14 +86,9 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
     [members, currentUserId],
   );
 
-  // 제목 편집
-  const [editingTitle, setEditingTitle] = useState(false);
-  useUpdateBlocker('editing', editingTitle);
-  const [titleValue, setTitleValue] = useState('');
-  const titleRef = useRef(null);
-
   // 설명 편집
   const [editingDesc, setEditingDesc] = useState(false);
+  useEffect(() => { setEditingDesc(false); }, [branchId, taskSummary?.task_id]);
 
   // 삭제 확인
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -106,22 +101,6 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
   const descRef = useRef(null);
   useRefHydration(descRef, [task?.description, editingDesc], !editingDesc);
   useMathHydration(descRef, [task?.description, editingDesc], !editingDesc);
-
-  // 제목 저장
-  const saveTitle = () => {
-    if (titleValue.trim() && titleValue.trim() !== task.title) {
-      updateField('title', titleValue.trim());
-    }
-    setEditingTitle(false);
-  };
-
-  // 설명 저장
-  const saveDesc = useCallback((html) => {
-    if (html !== (task?.description || null)) {
-      updateField('description', html);
-    }
-    setEditingDesc(false);
-  }, [task?.description, updateField]);
 
   // 설명을 markdown으로 클립보드 복사 (읽기 뷰 headless 변환 — 전부 클라이언트 사이드)
   const copyDescMarkdown = useCallback(() => {
@@ -205,24 +184,8 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
 
         {/* 제목 + 상태 */}
         <div className="TaskDetailPanel__TitleWrap">
-          {editingTitle ? (
-            <input
-              ref={titleRef}
-              className="TaskDetailPanel__TitleInput"
-              value={titleValue}
-              onChange={(e) => setTitleValue(e.target.value)}
-              onBlur={saveTitle}
-              onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditingTitle(false); }}
-              autoFocus
-            />
-          ) : (
-            <h2
-              className="TaskDetailPanel__Title"
-              onClick={() => { setTitleValue(task.title); setEditingTitle(true); }}
-            >
-              {task.title}
-            </h2>
-          )}
+          <TaskTitle key={task.task_id} view="TaskDetailPanel" title={task.title} updateField={updateField} />
+          {needsCheck && <TaskSaveRecovery onRetry={recheckSave} />}
           <div className="TaskDetailPanel__StatusWrap">
             <CustomSelect
               value={task.status}
@@ -274,7 +237,8 @@ export default function TaskDetailPanel({ branchId, branchKey, taskTypes: extern
           {editingDesc ? (
             <TaskDescriptionEditor
               content={task.description}
-              onSave={saveDesc}
+              onSave={(html) => html === (task.description || null) || updateField('description', html)}
+              onClose={() => setEditingDesc(false)}
               branchId={branchId}
             />
           ) : (

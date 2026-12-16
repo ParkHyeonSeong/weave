@@ -9,7 +9,7 @@ import CustomSelect from '@/components/common/CustomSelect';
 import DatePicker from '@/components/common/DatePicker';
 import TaskTypeIcon from '@/components/common/TaskTypeIcon';
 import useTaskDetail from '@/hooks/useTaskDetail';
-import { useUpdateBlocker } from '@/library/updateSafety';
+import { TaskTitle, TaskSaveRecovery } from './TaskSaveRecovery';
 import { openRefChipPanel } from '@/library/refUrl';
 import { useDateFormat } from '@/hooks/useDateFormat';
 import { selectableEpics } from '@/library/epics';
@@ -58,7 +58,7 @@ export default function TaskFullPage() {
   const {
     task, loading, error, sprints, epics, members, labels,
     workflowStatuses, taskTypes, customFields,
-    refreshTask, updateField, updateCustomField, updateSubtaskStatus, updateAssignees, toggleLabel, createLabel, updateLabel, deleteLabel, handleDelete, handleSelectChange,
+    refreshTask, needsCheck, recheckSave, updateField, updateCustomField, updateSubtaskStatus, updateAssignees, toggleLabel, createLabel, updateLabel, deleteLabel, handleDelete, handleSelectChange,
   } = useTaskDetail(branchId, taskId);
 
   // 진행도 파생 규칙은 library/subtaskProgress.js progressFromRows의 JSDoc 참조.
@@ -78,13 +78,9 @@ export default function TaskFullPage() {
     [members, currentUserId],
   );
 
-  // 제목 편집
-  const [editingTitle, setEditingTitle] = useState(false);
-  useUpdateBlocker('editing', editingTitle);
-  const [titleValue, setTitleValue] = useState('');
-
   // 설명 편집
   const [editingDesc, setEditingDesc] = useState(false);
+  useEffect(() => { setEditingDesc(false); }, [branchId, taskId]);
 
   // 삭제 확인
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -108,20 +104,6 @@ export default function TaskFullPage() {
     };
     fetchBranch();
   }, [branchId]);
-
-  const saveTitle = () => {
-    if (titleValue.trim() && titleValue.trim() !== task.title) {
-      updateField('title', titleValue.trim());
-    }
-    setEditingTitle(false);
-  };
-
-  const saveDesc = useCallback((html) => {
-    if (html !== (task?.description || null)) {
-      updateField('description', html);
-    }
-    setEditingDesc(false);
-  }, [task?.description, updateField]);
 
   // 설명을 markdown으로 클립보드 복사 (읽기 뷰 headless 변환 — 전부 클라이언트 사이드)
   const copyDescMarkdown = useCallback(() => {
@@ -204,23 +186,8 @@ export default function TaskFullPage() {
         <div className="TaskFullPage__Main" ref={setMainColEl}>
           {/* 제목 */}
           <div className="TaskFullPage__TitleWrap">
-            {editingTitle ? (
-              <input
-                className="TaskFullPage__TitleInput"
-                value={titleValue}
-                onChange={(e) => setTitleValue(e.target.value)}
-                onBlur={saveTitle}
-                onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditingTitle(false); }}
-                autoFocus
-              />
-            ) : (
-              <h1
-                className="TaskFullPage__Title"
-                onClick={() => { setTitleValue(task.title); setEditingTitle(true); }}
-              >
-                {task.title}
-              </h1>
-            )}
+            <TaskTitle key={task.task_id} view="TaskFullPage" title={task.title} updateField={updateField} />
+            {needsCheck && <TaskSaveRecovery onRetry={recheckSave} />}
           </div>
 
           {/* 상태 */}
@@ -278,7 +245,8 @@ export default function TaskFullPage() {
             {editingDesc ? (
               <TaskDescriptionEditor
                 content={task.description}
-                onSave={saveDesc}
+                onSave={(html) => html === (task.description || null) || updateField('description', html)}
+                onClose={() => setEditingDesc(false)}
                 branchId={branchId}
               />
             ) : (

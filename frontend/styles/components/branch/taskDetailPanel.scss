@@ -627,6 +627,27 @@
   }
 }
 
+.TaskSaveRecovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $space-1 $space-2;
+  margin-top: $space-2;
+  padding: $space-2;
+  border-radius: $radius-md;
+  background: $color-error-bg;
+  color: $color-error;
+  font-size: $font-size-xs;
+
+  button {
+    color: $color-text;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    padding: $space-1 0;
+    &:disabled { opacity: 0.5; }
+  }
+}
+
 // -- Task Description Editor --
 .TaskDescEditor {
   position: relative;

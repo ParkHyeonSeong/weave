@@ -1544,6 +1544,10 @@ const en = {
       deleteTask: 'Delete task',
       saveFailed: 'Could not save the change.',
       saveFailedRetry: 'Could not save the change. Please try again shortly.',
+      saveAgain: 'Save again',
+      discardChanges: 'Discard changes',
+      saveUnconfirmed: 'Could not confirm whether the task was saved.',
+      checkAgain: 'Check again',
     },
     sectionNav: {
       ariaLabel: 'Jump to section',

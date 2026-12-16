@@ -1,6 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import DatePicker from '@/components/common/DatePicker';
+import { useUpdateBlocker } from '@/library/updateSafety';
+import { TaskSaveRecovery, useTaskDraftSave } from './TaskSaveRecovery';
 
 const toDraft = (value) => (value == null ? '' : String(value));
 const parseText = (text) => text || null;
@@ -13,7 +15,7 @@ const parseNumber = (text) => (text ? Number(text) : null);
  * 한 번 저장한다. 서버 값에 묶인 제어 입력으로 키마다 저장하면 저장·재조회가 입력을 따라잡지
  * 못해 칸이 원래 값으로 되돌아간다. checkbox/select/date는 고르는 즉시 저장한다.
  *
- * @param {(value: string|number|boolean|null) => void} onSave 이 필드의 새 값(null = 비움)
+ * @param {(value: string|number|boolean|null) => Promise<boolean>} onSave 저장 성공 여부를 반환한다(null = 비움).
  */
 export default function TaskCustomFieldInput({ field, value, onSave, className }) {
   const { t } = useTranslation();
@@ -42,34 +44,36 @@ export default function TaskCustomFieldInput({ field, value, onSave, className }
 
 function DraftInput({ value, parse, onSave, ...inputProps }) {
   const [draft, setDraft] = useState(() => toDraft(value));
-  // 사용자가 이 칸에서 글자를 바꿨고 아직 저장하지 않았는가.
-  const dirty = useRef(false);
+  const [dirty, setDirty] = useState(false);
+  useUpdateBlocker('editing', dirty);
+  const { changed, save, failed, cancel } = useTaskDraftSave(
+    value ?? null,
+    (next) => next === (value ?? null) || onSave(next),
+    () => setDirty(false),
+  );
 
   // 저장 뒤 재조회·실패 되돌리기·다른 사람의 변경으로 값이 바뀌면 칸을 맞춘다 —
   // 단 입력 중인 글자는 덮지 않는다.
   useEffect(() => {
-    if (!dirty.current) setDraft(toDraft(value));
-  }, [value]);
-
-  const commit = () => {
-    if (!dirty.current) return; // 바꾸지 않고 벗어나면 저장하지 않는다(그 사이 온 서버 값을 덮지 않게)
-    dirty.current = false;
-    const next = parse(draft);
-    if (next !== (value ?? null)) onSave(next);
-  };
+    if (!dirty) setDraft(toDraft(value));
+  }, [value, dirty]);
 
   return (
-    <input
-      {...inputProps}
-      value={draft}
-      onChange={(e) => { dirty.current = true; setDraft(e.target.value); }}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        // 한글 조합 중 keydown은 무시한다 — 조합 도중 칸을 벗어나지 않게. 조합이 끝난 뒤
-        // 이어서 오는 일반 Enter가 완성된 값으로 한 번 저장한다.
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === 'Enter') e.currentTarget.blur(); // blur가 한 번만 저장한다
-      }}
-    />
+    <>
+      <input
+        {...inputProps}
+        value={draft}
+        onChange={(e) => { changed(); setDirty(true); setDraft(e.target.value); }}
+        onBlur={() => { if (dirty) save(parse(draft)); }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Enter') {
+            if (failed) save(parse(draft), true);
+            else e.currentTarget.blur();
+          }
+        }}
+      />
+      {failed && <TaskSaveRecovery onRetry={() => save(parse(draft), true)} onCancel={cancel} />}
+    </>
   );
 }

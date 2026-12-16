@@ -16,6 +16,7 @@ import { createRoot } from 'react-dom/client';
 vi.mock('@/library/_axios', () => ({ axios: { get: vi.fn(), patch: vi.fn() } }));
 import { axios } from '@/library/_axios';
 import useTaskDetail from '@/hooks/useTaskDetail';
+import { getUpdateBlockers } from './updateSafety';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -241,6 +242,7 @@ describe('필드 저장 실패 — 값을 되돌리고 토스트로 알린다', 
     await settleAll();
 
     expect(hookApi.task.due_date).toBe('2026-10-10');
+    expect(getUpdateBlockers()).toEqual([]);
     expect(toasts).toEqual([{ message: 'Please check your input.', type: 'error' }]);
     expect(broadcasts).toBe(0); // 실패는 다른 화면에 변경을 알리지 않는다
     expect(hookApi.loading).toBe(false);
@@ -257,6 +259,88 @@ describe('필드 저장 실패 — 값을 되돌리고 토스트로 알린다', 
     expect(hookApi.task.title).toBe('원래 제목');
     expect(toasts).toEqual([{ message: 'Could not save the change. Please try again shortly.', type: 'error' }]);
     expect(broadcasts).toBe(0);
+  });
+
+  it('응답이 끊겨도 서버가 같은 제목을 돌려주면 다시 저장하지 않는다', async () => {
+    await mount();
+    await start(() => hookApi.updateField('title', '새 제목'));
+    server.title = '새 제목';
+    await failPatch();
+    expect(await inFlight[0]).toBe(true);
+    expect(hookApi.task.title).toBe(server.title);
+    expect(axios.patch).toHaveBeenCalledTimes(1);
+    expect(getUpdateBlockers()).toEqual([]);
+    expect(toasts).toEqual([]);
+  });
+
+  it('통신 실패 뒤 조회도 실패하면 재확인으로 실제 날짜만 읽고 보류를 해제한다', async () => {
+    await mount();
+    await start(() => hookApi.updateField('due_date', '2026-10-20'));
+    axios.get.mockRejectedValueOnce(new Error('offline'));
+    await failPatch();
+    expect(getUpdateBlockers()).toEqual([{ reason: 'failed' }]);
+    server.due_date = '2026-10-20';
+    await act(async () => { await hookApi.recheckSave(); });
+    expect(axios.patch).toHaveBeenCalledTimes(1);
+    expect(hookApi.task.due_date).toEqual(server.due_date);
+    expect(getUpdateBlockers()).toEqual([]);
+  });
+
+  it('이미 나간 다른 필드의 조회 응답은 끊긴 요청의 저장 근거가 될 수 없다', async () => {
+    await mount();
+    await start(() => hookApi.updateField('due_date', '2026-10-20'));
+    await start(() => hookApi.updateField('priority', 'high'));
+    gateNextDetailGet = true;
+    await commitPatch(1);
+    axios.get.mockRejectedValueOnce(new Error('offline'));
+    await failPatch();
+    await releaseDetailGet();
+    expect(getUpdateBlockers()).toEqual([{ reason: 'failed' }]);
+    expect(hookApi.task.priority).toBe('high');
+    await act(async () => { await hookApi.recheckSave(); });
+    expect(getUpdateBlockers()).toEqual([]);
+  });
+
+  it.each([true, false])('같은 키는 마지막 선택을 먼저 보여 주고 PATCH는 제출 순서로 보낸다 (두 번째 성공 %s)', async success => {
+    await mount();
+    await start(() => hookApi.updateField('priority', 'high'));
+    await start(() => hookApi.updateField('priority', 'urgent'));
+    expect(hookApi.task.priority).toBe('urgent');
+    expect(heldPatches.map(p => p.body.priority)).toEqual(['high']);
+    await commitPatch();
+    expect(heldPatches.map(p => p.body.priority)).toEqual(['urgent']);
+    expect(hookApi.task.priority).toBe('urgent');
+    if (success) await commitPatch();
+    else await rejectPatch({ status: false });
+    expect(hookApi.task.priority).toBe(success ? 'urgent' : 'high');
+    expect(hookApi.task.priority).toBe(server.priority);
+    expect(getUpdateBlockers()).toEqual([]);
+  });
+
+  it('첫 저장이 성공한 뒤 두 번째가 거절되고 재조회에 실패해도 첫 저장값을 유지한다', async () => {
+    await mount();
+    await start(() => hookApi.updateField('priority', 'high'));
+    await start(() => hookApi.updateField('priority', 'urgent'));
+    await commitPatch();
+    axios.get.mockRejectedValueOnce(new Error('offline'));
+    await rejectPatch({ status: false });
+    expect(hookApi.task.priority).toBe('high');
+    expect(getUpdateBlockers()).toEqual([]);
+  });
+
+  it('첫 응답을 잃고 다음 선택이 거절되면 서버 값을 확인할 때까지 보류한다', async () => {
+    await mount();
+    await start(() => hookApi.updateField('priority', 'high'));
+    await start(() => hookApi.updateField('priority', 'urgent'));
+    server.priority = 'high';
+    await failPatch();
+    axios.get.mockRejectedValueOnce(new Error('offline'));
+    await rejectPatch({ status: false });
+    expect(getUpdateBlockers()).toEqual([{ reason: 'failed' }]);
+    await act(async () => { await hookApi.recheckSave(); });
+    expect(hookApi.task.priority).toBe('high');
+    expect(axios.patch).toHaveBeenCalledTimes(2);
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
   it('실패한 저장의 되돌리기가 그 사이 같은 필드에 들어간 새 변경을 덮지 않는다', async () => {
@@ -344,6 +428,15 @@ const OTHER_SAVES = {
 
 describe.each(Object.keys(OTHER_SAVES))('우선순위 저장과 %s 저장이 겹쳐도 — 모든 저장이 끝나면 화면이 서버와 같다', (other) => {
   const PRIORITY = '우선순위';
+  it('거절된 선택은 토스트로 알리고 화면에 남지 않은 변경은 보류하지 않는다', async () => {
+    await mount();
+    await start(OTHER_SAVES[other].start);
+    await rejectPatch({ status: false });
+    expect(hookApi.task.labels).toEqual([]);
+    expect(hookApi.task.assignees).toEqual([]);
+    expect(toasts).toHaveLength(1);
+    expect(getUpdateBlockers()).toEqual([]);
+  });
   it.each([
     [PRIORITY, PRIORITY],
     [PRIORITY, other],

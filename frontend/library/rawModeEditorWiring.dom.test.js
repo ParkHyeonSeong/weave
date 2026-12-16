@@ -124,3 +124,19 @@ it('TaskDescriptionEditor: 원문에서 첫 줄(칩)을 지우고 blur 저장하
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(seq(onSave.mock.calls[0][0])).toBe('L');
 });
+
+it('TaskDescriptionEditor: 원문을 비우는 저장이 실패하면 편집을 유지하고 수정한 원문 그대로 재시도한다', async () => {
+  const onSave = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const onClose = vi.fn();
+  await act(async () => root.render(
+    <TaskDescriptionEditor content="<p>기존</p>" onSave={onSave} onClose={onClose} branchId={10} />,
+  ));
+  await act(async () => rawToggle().click());
+  await act(async () => { RAW.props.onChange(''); RAW.props.onBlur(); });
+  expect(onSave.mock.calls).toEqual([[null]]);
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => { RAW.props.onChange('최종 초안'); RAW.props.onBlur(); });
+  await act(async () => document.querySelector('.TaskSaveRecovery__Retry').click());
+  expect(onSave.mock.calls).toEqual([[null], ['<p>최종 초안</p>']]);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

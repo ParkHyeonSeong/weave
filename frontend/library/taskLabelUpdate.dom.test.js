@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
-vi.mock('@/library/_axios', () => ({ axios: { get: vi.fn(), patch: vi.fn() } }));
+vi.mock('@/library/_axios', () => ({ axios: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }));
 import { axios } from '@/library/_axios';
 import useTaskDetail from '@/hooks/useTaskDetail';
 
@@ -35,7 +35,7 @@ function respond(url) {
   if (url === `/branches/${BRANCH}/tasks/${TASK}`) {
     return { data: { status: true, task: { task_id: TASK, task_type: 'task', labels: server.labels.filter((l) => l.assigned), subtasks: [] } } };
   }
-  if (url === `/branches/${BRANCH}/labels`) return { data: { status: true, labels: server.labels } };
+  if (url === `/branches/${BRANCH}/labels`) return { data: { status: true, labels: [...server.labels] } };
   const key = url.split('/').pop().replace(/-/g, '_');
   return { data: { status: true, [key === 'workflow_statuses' ? 'statuses' : key]: [] } };
 }
@@ -62,6 +62,61 @@ afterEach(async () => {
   window.removeEventListener('task:updated', countEvent);
   await act(async () => root.unmount());
   document.body.replaceChildren();
+});
+
+it('새 라벨 연결 응답을 놓쳐도 서버에 반영됐다면 생성·연결을 반복하지 않고 갱신한다', async () => {
+  const label = { label_id: 34, label_name: '보안', assigned: false };
+  axios.post.mockImplementationOnce(async () => {
+    server.labels.push(label);
+    return { data: { status: true, label_id: label.label_id } };
+  });
+  axios.patch.mockImplementationOnce(async () => {
+    label.assigned = true;
+    throw new Error('응답 유실');
+  });
+  await act(async () => { await hookApi.createLabel('보안'); });
+  expect(hookApi.task.labels.map(l => l.label_id)).toContain(34);
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  expect(axios.get.mock.calls.filter(([url]) => url.endsWith('/labels'))).toHaveLength(1);
+  expect(events).toBe(1);
+});
+
+it('라벨 생성 직후 연결이 끊겨도 이미 만든 라벨을 다시 선택할 수 있다', async () => {
+  const label = { label_id: 34, label_name: '보안' };
+  axios.post.mockImplementationOnce(async () => {
+    server.labels.push(label);
+    return { data: { status: true, label_id: label.label_id } };
+  });
+  axios.get.mockRejectedValue(new Error('offline'));
+  axios.patch.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => { await hookApi.createLabel('보안'); });
+  expect(hookApi.needsCheck).toBe(true);
+  axios.get.mockImplementation(async url => respond(url));
+  await act(async () => { await hookApi.recheckSave(); });
+  expect(hookApi.needsCheck).toBe(false);
+  expect(hookApi.labels).toContainEqual(expect.objectContaining(label));
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+});
+
+it('라벨 생성 중 바꾼 선택을 늦은 생성 응답이 덮지 않는다', async () => {
+  const create = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(create.promise);
+  axios.patch.mockImplementation(async (_, body) => {
+    for (const l of server.labels) l.assigned = body.label_ids.includes(l.label_id);
+    return { data: { status: true } };
+  });
+  let saving;
+  await act(async () => { saving = hookApi.createLabel('보안'); });
+  await act(async () => { await hookApi.toggleLabel(32); });
+  server.labels.push({ label_id: 34, label_name: '보안' });
+  await act(async () => {
+    create.resolve({ data: { status: true, label_id: 34 } });
+    await saving;
+  });
+  expect(axios.patch.mock.calls.map(([, body]) => body.label_ids)).toEqual([[33], [33, 34]]);
+  expect(hookApi.task.labels.map(l => l.label_id)).toEqual([33, 34]);
 });
 
 describe('updateLabel 결과 계약', () => {

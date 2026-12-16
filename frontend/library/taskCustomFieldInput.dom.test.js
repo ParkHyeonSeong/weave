@@ -10,6 +10,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@/library/i18n';
 import TaskCustomFieldInput from '@/components/Branch/Tasks/TaskCustomFieldInput';
+import { getUpdateBlockers } from './updateSafety';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -108,6 +109,21 @@ describe('TaskCustomFieldInput — text/number/url는 blur·Enter에 한 번 저
     focus(input());
     blur(input());
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it.each([TEXT, URL_FIELD, NUMBER])('$field_type 저장 실패 뒤 재시도 또는 취소할 때까지 입력을 보존한다', async field => {
+    const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(field, 1, save);
+    focus(input());
+    typeInto(input(), '42');
+    await act(async () => input().blur());
+    render(field, 2, save);
+    expect(input().value).toBe('42');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
+    await act(async () => container.querySelector('.TaskSaveRecovery__Retry').click());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith(field === NUMBER ? 42 : '42');
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
   it('바깥 값이 바뀌면(저장 뒤 되돌리기 등) 칸이 따라가되, 입력 중인 글자는 덮지 않는다', () => {

@@ -381,26 +381,274 @@ it('이전 항목의 이름 저장이 늦게 끝나도 새 편집을 닫지 않�
   expect(reasons()).toEqual(['editing']);
 });
 
-it.each(['TaskDetailPanel', 'TaskFullPage'])('%s 제목 편집을 끝내도 저장 거절을 보류하고 재저장하면 해제한다', async view => {
+const taskViews = [
+  ['TaskDetailPanel', <TaskDetailPanel branchId={3} taskSummary={{ task_id: 7 }} />],
+  ['TaskFullPage', <TaskFullPage />],
+];
+
+it.each(taskViews)('%s 제목이 거절되면 입력을 유지하고 다시 저장한 뒤 편집을 끝낸다', async (view, page) => {
   const patch = Promise.withResolvers();
   axios.patch.mockReturnValueOnce(patch.promise);
-  await render(view === 'TaskDetailPanel'
-    ? <TaskDetailPanel branchId={3} taskSummary={{ task_id: 7 }} />
-    : <TaskFullPage />);
+  await render(page);
   expect(reasons()).toEqual([]);
-  const rename = async () => {
-    await click('.' + view + '__Title');
-    expect(reasons()).toContain('editing');
-    const title = find('.' + view + '__TitleInput');
-    await input(title, 'After');
-    await act(async () => { title.blur(); });
-  };
-  await rename();
+  await click('.' + view + '__Title');
+  expect(reasons()).toContain('editing');
+  const title = find('.' + view + '__TitleInput');
+  await input(title, 'After');
+  await enter(title);
+  await act(async () => { title.blur(); });
+  expect(axios.patch).toHaveBeenCalledTimes(1);
   expect(reasons()).toContain('saving');
   await act(async () => patch.resolve(rejected));
+  expect(find('.' + view + '__TitleInput')?.value).toBe('After');
   expect(reasons()).toContain('failed');
-  await rename();
+  await click('.TaskSaveRecovery__Retry');
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(axios.patch).toHaveBeenLastCalledWith('/branches/3/tasks/7', { title: 'After' });
+  expect(find('.' + view + '__TitleInput')).toBeNull();
   expect(reasons()).toEqual([]);
+});
+
+it.each(taskViews)('%s 제목 저장 중 새 입력을 유지하고 실패한 변경을 취소할 수 있다', async (view, page) => {
+  const patch = Promise.withResolvers();
+  axios.patch.mockReturnValueOnce(patch.promise).mockResolvedValueOnce(rejected);
+  await render(page);
+  await click('.' + view + '__Title');
+  const title = find('.' + view + '__TitleInput');
+  await input(title, 'First');
+  await enter(title);
+  await act(async () => title.focus());
+  await input(title, 'Later');
+  await act(async () => patch.resolve(ok));
+  expect(find('.' + view + '__TitleInput')?.value).toBe('Later');
+  await act(async () => title.blur());
+  expect(axios.patch).toHaveBeenLastCalledWith('/branches/3/tasks/7', { title: 'Later' });
+  await click('.TaskSaveRecovery__Cancel');
+  expect(find('.' + view + '__Title').textContent).toBe('Before');
+  expect(reasons()).toEqual([]);
+});
+
+it.each(taskViews)('%s 설명을 저장하지 못하면 내용과 편집기를 유지하고 다시 저장한다', async (view, page) => {
+  await render(page);
+  await click('.' + view + '__DescText');
+  const content = find('.TaskDescEditor .tiptap');
+  axios.patch.mockResolvedValueOnce(rejected);
+  await act(async () => {
+    content.editor.view.focus();
+    content.editor.commands.setContent('<p>한글 설명</p>');
+    content.blur();
+  });
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  expect(find('.TaskDescEditor .tiptap')).toBe(content);
+  expect(content.textContent).toBe('한글 설명');
+  expect(reasons()).toContain('failed');
+  await click('.TaskSaveRecovery__Retry');
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(axios.patch).toHaveBeenLastCalledWith('/branches/3/tasks/7', { description: '<p>한글 설명</p>' });
+  expect(find('.TaskDescEditor')).toBeNull();
+  expect(reasons()).toEqual([]);
+});
+
+it.each(taskViews)('%s 서버 확인도 실패하면 다시 조회만 하고 실패한 제목은 직접 취소할 때까지 유지한다', async (view, page) => {
+  await render(page);
+  await click('.' + view + '__Title');
+  const title = find('.' + view + '__TitleInput');
+  await input(title, '확인 필요');
+  axios.patch.mockRejectedValueOnce(new Error('offline'));
+  axios.get.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => title.blur());
+  expect(find('.TaskSaveRecovery__Recheck')).toBeTruthy();
+  await click('.TaskSaveRecovery__Recheck');
+  expect(find('.TaskSaveRecovery__Recheck')).toBeNull();
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  expect(find('.' + view + '__TitleInput').value).toEqual('확인 필요');
+  expect(reasons()).toContain('failed');
+  await click('.TaskSaveRecovery__Cancel');
+  expect(reasons()).toEqual([]);
+});
+
+it('제목 응답이 끊긴 뒤 직접 확인한 서버 값이 입력과 같으면 쓰기 없이 편집을 마친다', async () => {
+  await render(<TaskFullPage />);
+  await click('.TaskFullPage__Title');
+  const title = find('.TaskFullPage__TitleInput');
+  await input(title, '저장된 제목');
+  axios.patch.mockRejectedValueOnce(new Error('offline'));
+  axios.get.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => title.blur());
+  axios.get.mockResolvedValueOnce({ data: { status: true, task: {
+    task_id: 7, branch_id: 3, title: '저장된 제목', task_type: 'task', status: 'todo', labels: [], subtasks: [],
+  } } });
+  await click('.TaskSaveRecovery__Recheck');
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  expect(find('.TaskFullPage__Title')?.textContent).toBe('저장된 제목');
+  expect(reasons()).toEqual([]);
+});
+
+it('응답을 기다리다 제목을 여러 번 바꾸면 마지막 입력을 이어 저장한다', async () => {
+  const patch = Promise.withResolvers();
+  axios.patch.mockReturnValueOnce(patch.promise);
+  await render(<TaskFullPage />);
+  await click('.TaskFullPage__Title');
+  const title = find('.TaskFullPage__TitleInput');
+  for (const text of ['초안', '수정 중', '마지막 제목']) {
+    await act(async () => title.focus());
+    await input(title, text);
+    await enter(title);
+  }
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  await act(async () => patch.resolve(ok));
+  expect(axios.patch.mock.calls.map(([, body]) => body.title)).toEqual(['초안', '마지막 제목']);
+  expect(reasons()).toEqual([]);
+});
+
+it.each(['title', 'description', 'custom'])('%s 저장 대기 중 다시 제출하고 패널을 닫아도 마지막 입력까지 저장하고 전환한다', async field => {
+  const first = Promise.withResolvers();
+  const last = Promise.withResolvers();
+  const server = { task_id: 7, title: 'Before', task_type: 'task', status: 'todo', labels: [], subtasks: [] };
+  axios.get.mockImplementation(async url => {
+    if (url === '/branches/3/tasks/7') return { data: { status: true, task: { ...server } } };
+    if (url.endsWith('/task-types')) return { data: { status: true, task_types: [{ type_key: 'task', type_id: 2 }] } };
+    if (url.endsWith('/custom-fields')) return { data: { status: true, fields: [{ field_type: 'text', field_name: 'Note', custom_field_id: 42 }] } };
+    return rejected;
+  });
+  axios.patch.mockImplementation(async (url, body) => {
+    await (axios.patch.mock.calls.length === 1 ? first.promise : last.promise);
+    if (url.endsWith('/custom-fields')) server.custom_fields = { [body.field_id]: body.value };
+    else Object.assign(server, body);
+    return ok;
+  });
+  const page = <TaskDetailPanel branchId={3} taskSummary={{ task_id: 7 }} />;
+  await render(page);
+  if (field !== 'custom') await click(field === 'title' ? '.TaskDetailPanel__Title' : '.TaskDetailPanel__DescText');
+  for (const text of ['초안', '최종 입력']) {
+    if (field === 'description') {
+      const content = find('.TaskDescEditor .tiptap');
+      await act(async () => {
+        content.editor.view.focus();
+        content.editor.commands.setContent('<p>' + text + '</p>');
+        content.blur();
+      });
+    } else {
+      const el = find(field === 'title' ? '.TaskDetailPanel__TitleInput' : 'input[placeholder="Note"]');
+      await act(async () => el.focus());
+      await input(el, text);
+      await enter(el);
+    }
+  }
+  await render(null);
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  const duringHandoff = [];
+  const observe = () => duringHandoff.push(reasons());
+  window.addEventListener('weave:update-safety', observe);
+  try { await act(async () => first.resolve()); }
+  finally { window.removeEventListener('weave:update-safety', observe); }
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(duringHandoff.every(snapshot => snapshot.includes('saving'))).toBe(true);
+  expect(reasons()).toContain('saving');
+  await act(async () => last.resolve());
+  expect(reasons()).toEqual([]);
+  await render(page);
+  const text = field === 'custom' ? find('input[placeholder="Note"]').value
+    : find(field === 'title' ? '.TaskDetailPanel__Title' : '.TaskDetailPanel__DescText').textContent;
+  expect(text).toBe('최종 입력');
+});
+
+it.each(['switch', 'logout'])('대기 중인 저장은 원래 계정과 태스크에만 적용한다 (%s)', async action => {
+  const first = Promise.withResolvers();
+  axios.patch.mockReturnValueOnce(first.promise);
+  await render(<TaskDetailPanel branchId={3} taskSummary={{ task_id: 7 }} />);
+  await click('.TaskDetailPanel__Title');
+  const el = find('.TaskDetailPanel__TitleInput');
+  for (const text of ['초안', '마지막']) {
+    await act(async () => el.focus());
+    await input(el, text);
+    await enter(el);
+  }
+  if (action === 'logout') {
+    await render(null);
+    sessionStorage.removeItem('profile');
+  } else {
+    axios.get.mockImplementation(async url => url === '/branches/3/tasks/8'
+      ? { data: { status: true, task: { task_id: 8, title: '다른 태스크', labels: [], subtasks: [] } } }
+      : rejected);
+    await render(<TaskDetailPanel branchId={3} taskSummary={{ task_id: 8 }} />);
+  }
+  await act(async () => first.resolve(ok));
+  if (action === 'switch') {
+    expect(axios.patch).toHaveBeenLastCalledWith('/branches/3/tasks/7', { title: '마지막' });
+    expect(find('.TaskDetailPanel__Title').textContent).toBe('다른 태스크');
+  } else {
+    expect(axios.patch).toHaveBeenCalledTimes(1);
+  }
+  expect(reasons()).toEqual([]);
+});
+
+it('같은 제목으로 돌아온 재입력을 저장 성공으로 오인하지 않는다', async () => {
+  const patch = Promise.withResolvers();
+  axios.patch.mockReturnValueOnce(patch.promise);
+  await render(<TaskFullPage />);
+  await click('.TaskFullPage__Title');
+  const title = find('.TaskFullPage__TitleInput');
+  await input(title, '거절될 제목');
+  await enter(title);
+  await act(async () => title.focus());
+  await input(title, '거절될 제목1');
+  await input(title, '거절될 제목');
+  await enter(title);
+  await act(async () => patch.resolve(rejected));
+  expect(find('.TaskFullPage__TitleInput')?.value).toBe('거절될 제목');
+  expect(reasons()).toContain('failed');
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+});
+
+it('연속 제출이 모두 거절되고 마지막 조회가 실패해도 취소하면 마지막 서버 확인값으로 돌아간다', async () => {
+  const first = Promise.withResolvers();
+  axios.patch.mockReturnValueOnce(first.promise).mockResolvedValueOnce(rejected);
+  await render(<TaskFullPage />);
+  await click('.TaskFullPage__Title');
+  const title = find('.TaskFullPage__TitleInput');
+  for (const text of ['first', 'second']) {
+    await act(async () => title.focus());
+    await input(title, text);
+    await enter(title);
+  }
+  axios.get.mockResolvedValueOnce({ data: { status: true, task: {
+    task_id: 7, branch_id: 3, title: 'Before', task_type: 'task', status: 'todo', labels: [], subtasks: [],
+  } } }).mockRejectedValueOnce(new Error('offline'));
+  await act(async () => first.resolve(rejected));
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(find('.TaskFullPage__TitleInput').value).toBe('second');
+  await click('.TaskSaveRecovery__Cancel');
+  expect(find('.TaskFullPage__Title').textContent).toBe('Before');
+  expect(reasons()).toEqual([]);
+});
+
+it('새 라벨 생성 응답을 놓치면 목록까지 확인한 뒤 이미 만들어진 라벨만 연결한다', async () => {
+  await render(<TaskFullPage />);
+  const label = find('.LabelTagInput__Input');
+  axios.post.mockRejectedValueOnce(new Error('response lost'));
+  const get = axios.get.getMockImplementation();
+  let listReady = false;
+  axios.get.mockImplementation(async url => {
+    if (url === '/branches/3/labels') {
+      if (!listReady) throw new Error('offline');
+      return { data: { status: true, labels: [{ label_id: 99, label_name: 'created' }] } };
+    }
+    return get(url);
+  });
+  await input(label, 'created');
+  await enter(label);
+  expect(find('.TaskSaveRecovery__Recheck')).toBeTruthy();
+  await click('.TaskSaveRecovery__Recheck');
+  expect(reasons()).toContain('failed');
+  listReady = true;
+  await click('.TaskSaveRecovery__Recheck');
+  expect(reasons()).toEqual([]);
+  expect(axios.patch).not.toHaveBeenCalled();
+  await input(label, 'created');
+  await enter(label);
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(axios.patch).toHaveBeenCalledWith('/branches/3/tasks/7', { label_ids: [99] });
 });
 
 it.each(['TaskDetailPanel', 'TaskFullPage'])('%s 라벨 생성부터 목록 조회와 태스크 연결까지 기다리고 실패 후 재연결하면 해제한다', async view => {
@@ -426,7 +674,7 @@ it.each(['TaskDetailPanel', 'TaskFullPage'])('%s 라벨 생성부터 목록 조�
   expect(axios.patch).toHaveBeenCalledWith('/branches/3/tasks/7', { label_ids: [99] });
   expect(reasons()).toContain('saving');
   await act(async () => assign.resolve(rejected));
-  expect(reasons()).toContain('failed');
+  expect(reasons()).toEqual([]);
   await input(label, 'new-label');
   await enter(label);
   expect(axios.post).toHaveBeenCalledTimes(1);

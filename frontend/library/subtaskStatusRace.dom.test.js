@@ -15,6 +15,7 @@ import { createRoot } from 'react-dom/client';
 vi.mock('@/library/_axios', () => ({ axios: { get: vi.fn(), patch: vi.fn() } }));
 import { axios } from '@/library/_axios';
 import useTaskDetail from '@/hooks/useTaskDetail';
+import { getUpdateBlockers } from './updateSafety';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -326,6 +327,22 @@ describe('하위태스크 상태 — 역순 PATCH 완료', () => {
     await settleAll();
     expect(uiStatuses()).toEqual({ [A]: 'done', [B]: 'todo' });
     expect(server).toEqual({ [A]: 'done', [B]: 'todo' });
+    expect(getUpdateBlockers()).toEqual([]);
+  });
+
+  it('마지막 행의 응답이 끊기면 배치의 재조회 한 번으로 두 행을 함께 확인한다', async () => {
+    await mount();
+    await startChange(A, 'done');
+    const lost = Promise.withResolvers();
+    axios.patch.mockReturnValueOnce(lost.promise);
+    const b = await startChange(B, 'done');
+    await resolvePatch(A);
+    server[B] = 'done';
+    await act(async () => { lost.reject(new Error('response lost')); await b.call; });
+    expect(await b.call).toEqual({ ok: true });
+    expect(uiStatuses()).toEqual({ [A]: 'done', [B]: 'done' });
+    expect(detailGets()).toHaveLength(2);
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
   it('단일 변경은 자기 task:updated로 중복 GET을 내지 않는다 (마운트 1회 + 수렴 1회)', async () => {

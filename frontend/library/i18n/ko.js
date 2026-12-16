@@ -1543,6 +1543,10 @@ const ko = {
       deleteTask: '태스크 삭제',
       saveFailed: '변경 내용을 저장하지 못했어요.',
       saveFailedRetry: '변경 내용을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.',
+      saveAgain: '다시 저장',
+      discardChanges: '변경 취소',
+      saveUnconfirmed: '서버에서 태스크의 저장 상태를 확인하지 못했어요.',
+      checkAgain: '다시 확인',
     },
     sectionNav: {
       ariaLabel: '섹션 바로가기',
