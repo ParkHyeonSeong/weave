@@ -72,7 +72,6 @@ export default function HomeView() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
   useUpdateBlocker('editing', editing || catalog);
-  useUpdateBlocker('failed', saveError);
   const [notice, setNotice] = useState('');
   const [toolbarHost, setToolbarHost] = useState(null);
   const [now, setNow] = useState(null);
@@ -114,6 +113,7 @@ export default function HomeView() {
     const current = ++revision.current;
     const finish = beginUpdateBlock('saving');
     setSaving(true); setSaveError(false); setNotice('');
+    // 마지막 변경이 실패하면 setNamespaceChecked가 확인된 배치로 되돌려 별도 초안이 남지 않는다.
     try { await setNamespaceChecked('home_canvas', next); }
     catch { if (revision.current === current) setSaveError(true); }
     finally {

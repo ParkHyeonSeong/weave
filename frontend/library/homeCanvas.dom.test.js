@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe('home cell editing', () => {
-  it('홈 편집을 종료해도 배치 저장 중이거나 마지막 저장이 실패했다면 전환하지 않는다', async () => {
+  it('홈 편집 종료 후에도 저장을 기다리고, 거절된 위치가 복구되면 오류만 알린다', async () => {
     const patch = Promise.withResolvers();
     api.patch.mockReturnValueOnce(patch.promise);
     const reasons = () => getUpdateBlockers().map(item => item.reason);
@@ -72,10 +72,18 @@ describe('home cell editing', () => {
     expect(reasons()).toContain('editing');
     const move = () => key(tile('app:branch').querySelector('.HomeCanvas__Move'), 'ArrowDown');
     await move();
+    expect(tile('app:branch').style.gridRow).toBe('2 / span 1');
     await click(editButton());
     expect(reasons()).toContain('saving');
+    const verify = Promise.withResolvers();
+    api.get.mockReturnValueOnce(verify.promise);
     await act(async () => patch.resolve({ data: { status: false } }));
-    expect(reasons()).toContain('failed');
+    expect(tile('app:branch').style.gridRow).toBe('1 / span 1');
+    expect(reasons()).toContain('saving');
+    await act(async () => verify.resolve({ data: { status: true, ui_prefs: stored } }));
+    expect(tile('app:branch').style.gridRow).toBe('1 / span 1');
+    expect(container.querySelector('.HomeCanvas__Status[role="alert"]')).toBeTruthy();
+    expect(reasons()).toEqual([]);
     await click(editButton());
     await move();
     await click(editButton());
@@ -279,6 +287,9 @@ describe('anchored widget resizing', () => {
     await key(handle(), 'ArrowDown');
     expect(tile('widget:recent').style.gridRow).toBe('1 / span 2');
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(getUpdateBlockers()).toEqual([{ reason: 'editing' }]);
+    await click(editButton());
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
   it('ignores another pointer and cancels on blur, geometry change or pointer cancellation', async () => {
