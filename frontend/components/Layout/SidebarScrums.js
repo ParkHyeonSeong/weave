@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { Plus, ChevronRight, ChevronDown } from 'lucide-react';
 import {
@@ -76,19 +76,28 @@ export default function SidebarScrums({ onCreateScrum, savedOrder, onOrderChange
   const { t } = useTranslation();
   const router = useRouter();
   const [boards, setBoards] = useState([]);
+  const listRequest = useRef(0);
   const [activeItem, setActiveItem] = useState(null);
   const [showHidden, setShowHidden] = useState(false);
 
   const ctx = useContextMenu();
   const [leaveTarget, setLeaveTarget] = useState(null); // { id, name } | null
+  const renames = useRef(new Map());
   const rename = useInlineRename(async (id, name) => {
+    // Enter로 저장한 뒤 Esc로 편집창을 닫아도 이미 제출한 이름 변경은 진행 중이다.
+    const previous = renames.current.get(id);
+    const save = () => axios.patch(`/scrum/${id}`, { name });
+    const request = previous ? previous.then(save, save) : save();
+    renames.current.set(id, request);
     try {
-      const res = await axios.patch(`/scrum/${id}`, { name });
+      const res = await request;
       if (!res.data.status) return res;
-      fetchBoards();
-      window.dispatchEvent(new Event('scrum:updated'));
+      setBoards(list => list.map(board => board.board_id === id ? { ...board, name } : board));
+      window.dispatchEvent(new CustomEvent('scrum:updated', { detail: { boardId: id, name } }));
       return res;
-    } catch {}
+    } finally {
+      if (renames.current.get(id) === request) renames.current.delete(id);
+    }
   });
 
   const sensors = useSensors(
@@ -96,9 +105,10 @@ export default function SidebarScrums({ onCreateScrum, savedOrder, onOrderChange
   );
 
   const fetchBoards = async () => {
+    const request = ++listRequest.current;
     try {
       const res = await axios.get('/scrum');
-      if (res.data.status) setBoards(res.data.boards);
+      if (request === listRequest.current && res.data.status) setBoards(res.data.boards);
     } catch {}
   };
 

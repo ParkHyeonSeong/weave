@@ -5,13 +5,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
 
-const env = vi.hoisted(() => ({ today: '2026-11-10', get: vi.fn(), collab: vi.fn() }));
-vi.mock('next/router', () => ({ useRouter: () => ({ isReady: true, query: { boardId: '1' } }) }));
+const env = vi.hoisted(() => ({ today: '2026-11-10', get: vi.fn(), patch: vi.fn(), collab: vi.fn() }));
+vi.mock('next/router', () => ({ useRouter: () => ({ pathname: '/scrum/[boardId]', isReady: true, query: { boardId: env.boardId } }) }));
 vi.mock('react-i18next', async (original) => {
-  const t = (key) => key;
+  const t = (key, vars) => key === 'scrum.board.title' ? vars.name : key;
   return { ...(await original()), useTranslation: () => ({ t }) };
 });
-vi.mock('@/library/_axios', () => ({ axios: { get: env.get } }));
+vi.mock('@/library/_axios', () => ({ axios: { get: env.get, patch: env.patch } }));
 vi.mock('@/library/workspaceSettings', () => ({ useWorkspaceSettings: () => ({ status: 'success' }) }));
 vi.mock('@/hooks/useDateFormat', () => {
   const value = { today: () => env.today, formatDateOnly: (d) => d, formatDateOnlyRange: (a, b) => `${a} – ${b}` };
@@ -26,7 +26,12 @@ vi.mock('@/components/Scrum/ScrumWeekGrid', () => ({ default: () => null }));
 vi.mock('@/components/Scrum/RetroView', () => ({
   default: ({ onSynced }) => <button data-synced onClick={() => onSynced(true)}>sync</button>,
 }));
-vi.mock('@/components/Scrum/ScrumMembersModal', () => ({ default: () => null }));
+vi.mock('@/components/Scrum/ScrumMembersModal', () => ({
+  default: ({ onChanged, onClose }) => <button id="change-member" onClick={() => {
+    env.afterMemberChange = onChanged;
+    onClose();
+  }} />,
+}));
 vi.mock('@/components/Scrum/ScrumPresence', () => ({ default: () => null }));
 vi.mock('@/components/shared/CollabStatusBadge', () => ({ default: () => null }));
 vi.mock('@/components/shared/RefPanelHost', () => {
@@ -36,6 +41,7 @@ vi.mock('@/components/shared/RefPanelHost', () => {
 vi.mock('@/components/common/DatePicker', () => ({ default: ({ trigger }) => trigger }));
 vi.mock('@/components/common/NavLink', () => ({ default: ({ children }) => <span>{children}</span> }));
 import ScrumBoardView from '@/components/Scrum/ScrumBoardView';
+import SidebarScrums from '@/components/Layout/SidebarScrums';
 import { saveUpdateResume } from './updateResume';
 import { getScrumPosition } from './scrumPosition';
 vi.mock('./updateVersion', () => ({ readTabVersion: () => ({ buildId: 'b' }) }));
@@ -49,6 +55,8 @@ const click = async (label) => {
 };
 const selectedDate = () => node.querySelector('.ScrumDaySelector__Day[aria-pressed="true"] .ScrumDaySelector__Date')?.textContent;
 beforeEach(() => {
+  env.boardId = '1';
+  env.patch.mockReset();
   env.today = '2026-11-10';
   env.loadingCell = false;
   sessionStorage.setItem('profile', JSON.stringify({ user_id: 7, username: 'Me' }));
@@ -62,6 +70,111 @@ beforeEach(() => {
   root = createRoot(node);
 });
 afterEach(() => { act(() => root.unmount()); doc.destroy(); node.remove(); sessionStorage.clear(); });
+
+const title = () => node.querySelector('.ScrumBoard__Name')?.textContent;
+const rename = (boardId, name) => act(() => {
+  window.dispatchEvent(new CustomEvent('scrum:updated', { detail: { boardId, name } }));
+});
+
+const submitName = async (key, name = '  플랫폼팀  ') => {
+  act(() => node.querySelector('.Sidebar__BranchRow').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+  act(() => [...document.querySelectorAll('.ContextMenu__Item')].find(b => b.textContent === 'spaceMenu.rename').click());
+  const input = node.querySelector('.Sidebar__RenameInput');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, name);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+};
+
+it('이름 변경 응답을 기다리다가 같은 보드를 다시 바꾸면 제출한 순서대로 저장한다', async () => {
+  const get = env.get.getMockImplementation();
+  let stored = 'Test';
+  const first = Promise.withResolvers();
+  env.get.mockImplementation(url => url === '/scrum'
+    ? { data: { status: true, boards: [{ board_id: 1, name: stored, my_role: 'admin' }] } } : get(url));
+  env.patch.mockImplementation(async (_, { name }) => {
+    if (name === '첫 변경') await first.promise;
+    stored = name;
+    return { data: { status: true } };
+  });
+  await act(async () => root.render(<><SidebarScrums /><ScrumBoardView /></>));
+  await submitName('Enter', '첫 변경');
+  act(() => node.querySelector('.Sidebar__RenameInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await submitName('Enter', '마지막 변경');
+  await act(async () => first.resolve());
+  expect(stored).toBe('마지막 변경');
+  expect(title()).toBe(stored);
+  expect(node.querySelector('.Sidebar__BranchName').textContent).toBe(stored);
+});
+
+it('다른 보드로 이동한 뒤 끝난 이전 멤버 변경은 열린 보드를 교체하지 않는다', async () => {
+  const get = env.get.getMockImplementation();
+  env.get.mockImplementation(url => url === '/scrum/2'
+    ? { data: { status: true, board: { name: '새 보드', members: [] } } } : get(url));
+  await act(async () => root.render(<ScrumBoardView />));
+  act(() => node.querySelector('.ScrumBoard__MembersBtn').click());
+  act(() => node.querySelector('#change-member').click());
+  env.boardId = '2';
+  await act(async () => root.render(<ScrumBoardView />));
+  await act(async () => env.afterMemberChange());
+  expect(title()).toBe('새 보드');
+});
+
+it('사이드바의 이름 저장이 성공할 때만 제목을 바꾸고 주차와 열려 있는 문서를 유지한다', async () => {
+  const get = env.get.getMockImplementation();
+  const list = { data: { status: true, boards: [{ board_id: 1, name: 'Test', my_role: 'owner' }] } };
+  const refresh = Promise.withResolvers();
+  let fetches = 0;
+  env.get.mockImplementation(url => url === '/scrum' ? (++fetches === 1 ? list : refresh.promise) : get(url));
+  env.patch.mockResolvedValueOnce({ data: { status: false } }).mockResolvedValueOnce({ data: { status: true } });
+  await act(async () => root.render(<><SidebarScrums /><ScrumBoardView /></>));
+  await click('scrum.board.prevWeek');
+  const date = selectedDate();
+  const scroller = node.querySelector('.ScrumBoard__BodyMain');
+  scroller.scrollTop = 76;
+  const before = env.get.mock.calls.length;
+  await submitName('Escape');
+  expect(env.patch).not.toHaveBeenCalled();
+  await submitName('Enter');
+  expect(title()).toBe('Test');
+  expect(fetches).toBe(1);
+  await act(async () => node.querySelector('.Sidebar__RenameInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(env.patch).toHaveBeenLastCalledWith('/scrum/1', { name: '플랫폼팀' });
+  expect(title()).toBe('플랫폼팀');
+  expect(node.querySelector('.Sidebar__BranchName').textContent).toBe('플랫폼팀');
+  expect(env.get.mock.calls.slice(before)).toEqual([['/scrum']]);
+  expect(selectedDate()).toBe(date);
+  expect(node.querySelector('.ScrumBoard__BodyMain')).toBe(scroller);
+  expect(scroller.scrollTop).toBe(76);
+  await act(async () => refresh.reject(Error('offline')));
+  expect(title()).toBe('플랫폼팀');
+});
+
+it('첫 보드 조회 도중 바꾼 마지막 이름을 보존하고 다른 보드·일반 이벤트는 무시한다', async () => {
+  const first = Promise.withResolvers();
+  env.get.mockReturnValueOnce(first.promise);
+  await act(async () => root.render(<ScrumBoardView />));
+  rename(1, '첫 이름');
+  rename(1, '새 이름');
+  expect(title()).toBeUndefined();
+  await act(async () => first.resolve({ data: { status: true, board: { name: '이전 이름', members: [] } } }));
+  rename(2, '다른 이름');
+  act(() => window.dispatchEvent(new Event('scrum:updated')));
+  expect(title()).toBe('새 이름');
+});
+
+it('보드를 이동한 뒤 도착한 이전 보드의 오류를 무시한다', async () => {
+  const first = Promise.withResolvers();
+  const get = env.get.getMockImplementation();
+  env.get.mockImplementation(url => url === '/scrum/1' ? first.promise : url === '/scrum/2'
+    ? { data: { status: true, board: { name: '보드 2', members: [] } } } : get(url));
+  await act(async () => root.render(<ScrumBoardView />));
+  env.boardId = '2';
+  await act(async () => root.render(<ScrumBoardView />));
+  await act(async () => first.reject(Error('offline')));
+  expect(title()).toBe('보드 2');
+});
 
 it('업데이트 뒤 현재 주를 생성하지 않고 지난주 수요일과 스크롤 위치를 복원한다', async () => {
   const position = { boardId: 1, date: '2026-11-04', day: 2, tab: 'board', view: 'day', retroView: 'topic', top: 186, left: 8 };

@@ -45,6 +45,7 @@ export default function ScrumBoardView() {
   const scroller = useRef(null);
   const [retroSynced, setRetroSynced] = useState(false);
   const [board, setBoard] = useState(null);
+  const boardRequest = useRef(null);
   const [members, setMembers] = useState([]);
   const [week, setWeek] = useState(null);
   const blocked = useScrumBlocked();
@@ -97,6 +98,9 @@ export default function ScrumBoardView() {
   useEffect(() => {
     if (previousBoard.current === boardId) return;
     previousBoard.current = boardId;
+    setBoard(null);
+    setMembers([]);
+    setErr('');
     setAnchorDate(null);
     setSelectedDay(null);
   }, [boardId]);
@@ -113,11 +117,16 @@ export default function ScrumBoardView() {
 
   // 보드 상세 + 멤버
   const refetchBoard = useCallback(async () => {
-    if (!boardId) return;
+    if (!boardId || previousBoard.current !== boardId) return;
+    const request = { boardId };
+    boardRequest.current = request;
     try {
       const res = await axios.get(`/scrum/${boardId}`);
+      if (boardRequest.current !== request) return;
       if (res.data.status) {
-        setBoard(res.data.board);
+        const detail = res.data.board;
+        setBoard(request.renamed ? { ...detail, name: request.renamed } : detail);
+        setErr('');
         const ms = res.data.board.members || [];
         const myId = user?.user_id;
         // 본인을 항상 맨 위로, 나머지는 원래 순서(가입순) 유지
@@ -126,10 +135,25 @@ export default function ScrumBoardView() {
           : ms;
         setMembers(ordered);
       } else setErr(errorText(getErrorCode(res.data)) ?? t('scrum.board.accessDenied'));
-    } catch { setErr(t('scrum.board.loadFailed')); }
+    } catch {
+      if (boardRequest.current === request) setErr(t('scrum.board.loadFailed'));
+    }
   }, [boardId, user?.user_id, t]);
 
-  useEffect(() => { refetchBoard(); }, [refetchBoard]);
+  useEffect(() => {
+    function onRename({ detail }) {
+      if (detail?.boardId !== boardId || !detail.name) return;
+      // 이름 변경 전 시작한 조회에서도 멤버와 권한은 받아오되 이전 이름으로 되돌리지 않는다.
+      if (boardRequest.current?.boardId === boardId) boardRequest.current.renamed = detail.name;
+      setBoard(current => current && { ...current, name: detail.name });
+    }
+    window.addEventListener('scrum:updated', onRename);
+    refetchBoard();
+    return () => {
+      window.removeEventListener('scrum:updated', onRename);
+      boardRequest.current = null;
+    };
+  }, [boardId, refetchBoard]);
 
   // 주 get_or_create → week_id
   useEffect(() => {
