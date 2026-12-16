@@ -2086,6 +2086,7 @@ const ko = {
       uploadForbidden: '파일을 업로드할 권한이 없습니다.',
       noFile: '첨부할 파일을 찾을 수 없습니다.',
       uploadFailed: '파일 업로드에 실패했습니다.',
+      selectFileAgain: '‘{{fileName}}’ 파일을 첨부하지 못했어요. 파일을 다시 선택해 주세요.',
     },
     search: {
       searching: '검색 중...',

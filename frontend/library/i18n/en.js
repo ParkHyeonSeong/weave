@@ -2087,6 +2087,7 @@ const en = {
       uploadForbidden: 'You do not have permission to upload files.',
       noFile: 'We could not find a file to attach.',
       uploadFailed: 'File upload failed.',
+      selectFileAgain: 'Couldn’t attach “{{fileName}}”. Select a file again to retry.',
     },
     search: {
       searching: 'Searching...',

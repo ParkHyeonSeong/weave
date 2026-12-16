@@ -72,8 +72,6 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   const [pendingSend, setPendingSend] = useState(draft?.pendingSend ?? null);
   const [attempt, setAttempt] = useState(draft?.attempt ?? null);
   const sending = !!pendingSend;
-  const [uploadFailed, setUploadFailed] = useState(false);
-  useUpdateBlocker('failed', uploadFailed);
   useUpdateBlocker('draft', !draftKey && !!(input || attachedTask || attachedDoc || attachedIssue || pendingFiles.length));
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -99,8 +97,10 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   }, [draftKey, attempt]);
   // 떠날 때 초안에 남지 않은 미리보기(업로드 중이던 파일 등)만 해제한다 — 남은 것은 돌아왔을 때 다시 보인다.
   const pendingFilesRef = useRef([]);
+  const activeUploads = useRef(new Set());
   useEffect(() => { pendingFilesRef.current = pendingFiles; }, [pendingFiles]);
   useEffect(() => () => {
+    activeUploads.current.clear();
     const kept = loadRoomDraft(draftKey)?.pendingFiles ?? [];
     pendingFilesRef.current.forEach((f) => {
       if (f.preview && !kept.includes(f)) URL.revokeObjectURL(f.preview);
@@ -163,38 +163,44 @@ const MessengerComposer = forwardRef(function MessengerComposer(
       }];
     });
 
+    // 삭제한 첨부의 늦은 콜백이 새 배열을 만들면 전송 중인 본문까지 수정된 초안으로 처리된다.
+    const updateUpload = (changes) => setPendingFiles((prev) => {
+      const item = prev.find((f) => f.id === tempId && f.status === 'uploading');
+      if (!item) return prev;
+      return prev.map((f) => f === item ? { ...f, ...changes } : f);
+    });
+    const failUpload = (reason) => {
+      if (!activeUploads.current.has(tempId)) return;
+      removePendingFile(tempId);
+      if (chatUserId() !== myUserId) return;
+      const retry = t('messenger.composer.selectFileAgain', { fileName: file.name });
+      showToast(reason ? `${reason} ${retry}` : retry, 'error');
+    };
+    activeUploads.current.add(tempId);
     const finishUpload = beginUpdateBlock('upload');
-    setUploadFailed(false);
     try {
       const formData = new FormData();
       formData.append('file', file);
       const res = await axios.post(`/chat/upload?room_id=${roomId}`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
         onUploadProgress: (e) => {
-          if (e.total) {
-            const pct = Math.round((e.loaded / e.total) * 100);
-            setPendingFiles((prev) => prev.map((f) => f.id === tempId ? { ...f, progress: pct } : f));
-          }
+          if (e.total) updateUpload({ progress: Math.round((e.loaded / e.total) * 100) });
         },
       });
       if (res.data.status) {
-        setPendingFiles((prev) => prev.map((f) => f.id === tempId ? {
-          ...f, status: 'done', progress: 100,
+        updateUpload({
+          status: 'done', progress: 100,
           url: res.data.url, file_name: res.data.file_name,
           file_type: res.data.file_type, file_size: res.data.file_size,
-        } : f));
+        });
       } else {
-        setUploadFailed(true);
         const err = getError(res.data);
-        const msg = errorText(err.code, err.category) ?? t('messenger.composer.uploadFailed');
-        showToast(msg, 'error');
-        setPendingFiles((prev) => prev.filter((f) => f.id !== tempId));
+        failUpload(errorText(err.code, err.category));
       }
     } catch {
-      setUploadFailed(true);
-      showToast(uploadErrorMessage(t), 'error');
-      setPendingFiles((prev) => prev.filter((f) => f.id !== tempId));
+      failUpload();
     } finally {
+      activeUploads.current.delete(tempId);
       finishUpload();
     }
   };
@@ -204,9 +210,11 @@ const MessengerComposer = forwardRef(function MessengerComposer(
   };
 
   const removePendingFile = (id) => {
+    activeUploads.current.delete(id);
     setPendingFiles((prev) => {
       const item = prev.find((f) => f.id === id);
-      if (item?.preview) URL.revokeObjectURL(item.preview);
+      if (!item) return prev;
+      if (item.preview) URL.revokeObjectURL(item.preview);
       return prev.filter((f) => f.id !== id);
     });
   };
@@ -303,7 +311,6 @@ const MessengerComposer = forwardRef(function MessengerComposer(
     attempt.confirmed.then(confirmedRoom => {
       if (!active) return;
       setAttempt(null);
-      setUploadFailed(false);
       setInput('');
       setAttachedTask(null);
       setAttachedDoc(null);

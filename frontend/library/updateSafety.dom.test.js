@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { axios } from './_axios';
 import './i18n';
 import { getUpdateBlockers } from './updateSafety';
-import { saveRoomDraft } from './messengerCompose';
+import { buildSendMessage, saveRoomDraft, sendAndConfirmMessage } from './messengerCompose';
 import MessengerComposer from '@/components/Messenger/MessengerComposer';
 import MessengerNewChat from '@/components/Messenger/MessengerNewChat';
 import CreateBranch from '@/components/modal/CreateBranch';
@@ -51,9 +51,9 @@ const input = (element, text) => act(async () => {
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, text);
   element.dispatchEvent(new Event('input', { bubbles: true }));
 });
-const attach = () => act(async () => {
+const attach = (name = 'private.txt') => act(async () => {
   const file = find('input[type=file]');
-  Object.defineProperty(file, 'files', { configurable: true, value: [new File(['x'], 'private.txt', { type: 'text/plain' })] });
+  Object.defineProperty(file, 'files', { configurable: true, value: [new File(['x'], name, { type: 'text/plain' })] });
   file.dispatchEvent(new Event('change', { bubbles: true }));
 });
 
@@ -165,15 +165,109 @@ it.each(['close', 'confirmed'])('새 대화는 첫 메시지 확인 후에만 �
   expect(reasons()).not.toContain('saving');
 });
 
-it('업로드 실패가 빈 초안으로 처리되지 않고 직접 재시도해 보내면 해제된다', async () => {
-  axios.post.mockResolvedValueOnce(rejected).mockResolvedValueOnce({ data: { status: true, url: '/a', file_name: 'private.txt' } });
+it('첨부 거절 시 실패한 파일과 원인을 알리고 빈 작성창은 해제한다. 다시 선택한 첨부는 전송까지 보호한다', async () => {
+  axios.post.mockResolvedValueOnce({ data: { status: false, code: 'FILE_TOO_LARGE' } })
+    .mockResolvedValueOnce({ data: { status: true, url: '/a', file_name: 'private.txt' } });
   const wsRef = { current: { readyState: WebSocket.OPEN, chatReadyUserId: 7 } };
-  await render(<MessengerComposer wsRef={wsRef} roomId={24} members={[]} onSubmit={async () => true} />);
+  const onSubmit = vi.fn(async () => true);
+  const toast = vi.fn();
+  window.addEventListener('toast', toast, { once: true });
+  await render(<MessengerComposer wsRef={wsRef} roomId={24} members={[]} onSubmit={onSubmit} />);
   await attach();
-  expect(reasons()).toContain('failed');
+  expect(find('.MessengerChatRoom__PendingFile')).toBeNull();
+  expect(reasons()).toEqual([]);
+  const { message, type } = toast.mock.calls[0][0].detail;
+  expect(type).toBe('error');
+  expect(message).toContain('private.txt');
+  expect(message).toContain('size limit');
+  expect(message).toMatch(/choose|select/i);
   await attach();
   expect(getUpdateBlockers()).toEqual([{ reason: 'chat', roomId: 24 }]);
+  expect(onSubmit).not.toHaveBeenCalled();
   await click('.MessengerChatRoom__SendBtn');
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(reasons()).toEqual([]);
+});
+
+it.each(['본문', '다른 첨부'])('업로드 통신 실패 뒤 남은 %s만 보호하고 방을 다시 열어도 전송할 수 있다', async mode => {
+  const wsRef = { current: { readyState: WebSocket.OPEN, chatReadyUserId: 7 } };
+  const onSubmit = vi.fn(async () => true);
+  const composer = <MessengerComposer wsRef={wsRef} roomId={25} members={[]} onSubmit={onSubmit} />;
+  await render(composer);
+  const upload = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(upload.promise);
+  await attach('failed.txt');
+  if (mode === '본문') {
+    await input(find('.MessengerChatRoom__InputField'), '남을 문장');
+  } else {
+    axios.post.mockResolvedValueOnce({ data: { status: true, url: '/b', file_name: 'keep.txt' } });
+    await attach('keep.txt');
+  }
+  expect(reasons()).toContain('upload');
+  await act(async () => upload.reject(new Error('offline')));
+  expect(getUpdateBlockers()).toEqual([{ reason: 'chat', roomId: 25 }]);
+  expect(document.body.textContent).not.toContain('failed.txt');
+  await render(null);
+  expect(getUpdateBlockers()).toEqual([{ reason: 'chat', roomId: 25 }]);
+  await render(composer);
+  expect(onSubmit).not.toHaveBeenCalled();
+  await click('.MessengerChatRoom__SendBtn');
+  expect(onSubmit.mock.calls[0][0]).toMatchObject(mode === '본문'
+    ? { content: '남을 문장', attachments: [] }
+    : { content: '', attachments: [{ file_name: 'keep.txt' }] });
+  expect(reasons()).toEqual([]);
+});
+
+it.each(['진행률', '성공', '실패', '실패 후 재전송'])('삭제한 첨부의 늦은 응답이 본문 전송 확인을 무효화하지 않는다 (%s)', async result => {
+  vi.useFakeTimers();
+  const socket = Object.assign(new EventTarget(), { readyState: WebSocket.OPEN, chatReadyUserId: 7, send: vi.fn() });
+  const upload = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(upload.promise);
+  const send = (payload, attempt) => sendAndConfirmMessage(socket, 7, buildSendMessage(27, payload, payload.attachments), attempt);
+  await render(<MessengerComposer wsRef={{ current: socket }} roomId={27} members={[]} onSubmit={send} />);
+  const field = find('.MessengerChatRoom__InputField');
+  await input(field, '본문만');
+  await attach();
+  await click('.MessengerChatRoom__PendingRemove');
+  await click('.MessengerChatRoom__SendBtn');
+  const { client_message_id, attachments } = JSON.parse(socket.send.mock.calls[0][0]);
+  expect(attachments).toBeUndefined();
+  const toast = vi.fn();
+  window.addEventListener('toast', toast);
+  if (result === '진행률') {
+    await act(async () => axios.post.mock.calls[0][2].onUploadProgress({ loaded: 1, total: 2 }));
+  } else {
+    await act(async () => upload.resolve(result === '성공' ? ok : rejected));
+  }
+  if (result === '실패 후 재전송') {
+    await act(async () => vi.advanceTimersByTimeAsync(5001));
+    await click('.MessengerChatRoom__SendBtn');
+    expect(JSON.parse(socket.send.mock.calls[1][0]).client_message_id).toBe(client_message_id);
+  }
+  const message = { message_id: 1, room_id: 27, sender_id: 7, content: '본문만', client_message_id };
+  await act(async () => window.dispatchEvent(new CustomEvent('chat:ws_message', {
+    detail: { type: 'new_message', room_id: 27, message },
+  })));
+  if (result === '진행률') await act(async () => upload.resolve(ok));
+  window.removeEventListener('toast', toast);
+  expect(field.value).toBe('');
+  expect(toast).not.toHaveBeenCalled();
+  expect(reasons()).toEqual([]);
+});
+
+it.each(['방 닫기', '계정 전환'])('업로드 중 %s 후 이전 첨부 실패 안내를 표시하지 않는다', async action => {
+  const upload = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(upload.promise);
+  const wsRef = { current: { readyState: WebSocket.OPEN, chatReadyUserId: 7 } };
+  await render(<MessengerComposer wsRef={wsRef} roomId={26} members={[]} />);
+  await attach();
+  if (action === '방 닫기') await render(null);
+  else sessionStorage.setItem('profile', JSON.stringify({ user_id: 8 }));
+  const toast = vi.fn();
+  window.addEventListener('toast', toast);
+  await act(async () => upload.resolve(rejected));
+  window.removeEventListener('toast', toast);
+  expect(toast).not.toHaveBeenCalled();
   expect(reasons()).toEqual([]);
 });
 
