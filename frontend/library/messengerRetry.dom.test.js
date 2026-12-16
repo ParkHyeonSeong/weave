@@ -13,7 +13,6 @@ vi.mock('@/library/_axios', () => ({
   getWsBaseURL: () => 'ws://weave.test', getBaseURL: () => '', refreshAccessToken: async () => {},
 }));
 vi.mock('@/library/pushSubscription', () => ({ subscribeToPush() {} }));
-vi.mock('@/hooks/useMobile', () => ({ default: () => ({ isMobile: false }) }));
 vi.mock('@/components/Layout/Header', () => ({ default: () => null }));
 vi.mock('@/components/Layout/Sidebar', () => ({ default: () => null }));
 vi.mock('@/components/Layout/Footer', () => ({ default: () => null }));
@@ -23,7 +22,7 @@ vi.mock('@/components/modal/CreateTrack', () => ({ default: () => null }));
 vi.mock('@/components/modal/CreateScrumBoard', () => ({ default: () => null }));
 vi.mock('@/components/modal/CommandPalette', () => ({ default: () => null }));
 
-let root, socket, sent;
+let root, socket, sent, mobile;
 class ChatSocket extends EventTarget {
   static OPEN = 1;
   constructor(url) { super(); this.url = url; this.readyState = 1; socket = this; }
@@ -41,6 +40,15 @@ const send = () => click('.MessengerChatRoom__SendBtn');
 const back = () => click('.MessengerChatRoom__BackBtn');
 const ready = () => act(async () => socket.receive({ type: 'chat_ready', user_id: 7 }));
 const field = () => find('.MessengerChatRoom__InputField');
+const resizeViewport = width => act(async () => {
+  vi.stubGlobal('innerWidth', width);
+  const matches = width <= 767;
+  if (mobile.matches !== matches) {
+    mobile.matches = matches;
+    mobile.dispatchEvent(Object.assign(new Event('change'), { matches }));
+  }
+  window.dispatchEvent(new Event('resize'));
+});
 const type = text => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field(), text);
   field().dispatchEvent(new Event('input', { bubbles: true }));
@@ -81,6 +89,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('WebSocket', ChatSocket);
+  mobile = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal('matchMedia', query => query === '(max-width: 767px)' ? mobile : { matches: false });
   Element.prototype.scrollIntoView = vi.fn();
   sessionStorage.setItem('profile', JSON.stringify({ user_id: 7 }));
   sessionStorage.setItem('messenger_open', 'true');
@@ -387,6 +397,93 @@ it('소켓이 끊긴 뒤 작성창 폭을 바꿔도 새 그룹 초안과 보류�
   await confirm(sent[1]);
   expect(sessionStorage.getItem('chat_active_room')).toBe('12');
   expect(getUpdateBlockers()).not.toContainEqual({ reason: 'draft' });
+});
+
+it('모바일 왕복 중 수신자와 검색어, 본문, 멘션, 첨부를 보존하고 전송은 사용자가 시작한다', async () => {
+  await resizeViewport(768);
+  await ready();
+  await createGroup();
+  const search = find('.MessengerNewChat__SearchInput');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'Lee');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await type('확인 부탁해요 @J');
+  await click('.MentionSearchPopup__Item');
+  await attach('draft.txt');
+  const original = field();
+  for (const width of [767, 320, 768]) {
+    await resizeViewport(width);
+    expect(field()).toBe(original);
+    expect(!!find('.Messenger--mobile')).toBe(width < 768);
+    expect([...document.querySelectorAll('.MessengerNewChat__Chip')].map(el => el.textContent)).toEqual(['Jo', 'Kim']);
+    expect(find('.MessengerNewChat__SearchInput').value).toBe('Lee');
+    expect(field().value).toBe('확인 부탁해요 @Jo ');
+    expect(find('.MessengerChatRoom__PendingName').textContent).toBe('draft.txt');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'draft' });
+  }
+  expect(axios.post).not.toHaveBeenCalled();
+  expect(sent).toHaveLength(0);
+  await send();
+  expect(roomCreates()[0].member_ids).toEqual([8, 9]);
+  expect(sent[0].mentioned_user_ids).toEqual([8]);
+  await confirm(sent[0]);
+});
+
+it.each(['빈 창', '수신자', '첨부'])('새 대화는 모바일에서도 열어 두고 입력이 있을 때만 업데이트를 보류한다 (%s)', async mode => {
+  await click('.MessengerChatList__NewChatBtn');
+  if (mode === '수신자') await click('.MessengerNewChat__UserItem');
+  if (mode === '첨부') await attach('only.txt');
+  await resizeViewport(767);
+  expect(find('.MessengerNewChat')).toBeTruthy();
+  expect(getUpdateBlockers().some(item => item.reason === 'draft')).toBe(mode !== '빈 창');
+  await click('.MessengerNewChat__BackBtn');
+  expect(find('.MessengerChatList')).toBeTruthy();
+  expect(getUpdateBlockers()).not.toContainEqual({ reason: 'draft' });
+});
+
+it.each(['늦은 확인', '직접 재시도'])('방 생성·업로드·전송 확인 도중 모바일로 전환해도 요청을 이어 간다 (%s)', async mode => {
+  await ready();
+  await createGroup();
+  await attach('report.txt');
+  const creating = Promise.withResolvers();
+  const uploading = Promise.withResolvers();
+  axios.post.mockReturnValueOnce(creating.promise).mockReturnValueOnce(uploading.promise);
+  await send();
+  await resizeViewport(767);
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'draft' });
+  await act(async () => creating.resolve({ data: { status: true, room_id: 12 } }));
+  await resizeViewport(768);
+  await resizeViewport(767);
+  await act(async () => uploading.resolve(uploaded(12, 'report.txt')));
+  await resizeViewport(768);
+  await resizeViewport(767);
+  await expire();
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'draft' });
+  expect(sent).toHaveLength(1);
+  if (mode === '직접 재시도') {
+    await send();
+    expect(sent[1]).toEqual(sent[0]);
+  }
+  await confirm(sent[0]);
+  expect(sessionStorage.getItem('chat_active_room')).toBe('12');
+  expect(getUpdateBlockers()).not.toContainEqual({ reason: 'draft' });
+  expect(roomCreates()).toHaveLength(1);
+  expect(uploads()).toHaveLength(1);
+});
+
+it('목록과 기존 방은 모바일에서 자동으로 접고 기존 방의 초안은 다시 열어 복원한다', async () => {
+  await resizeViewport(767);
+  expect(find('.Messenger')).toBeNull();
+  await resizeViewport(768);
+  await open(115);
+  await type('기존 대화');
+  await resizeViewport(767);
+  expect(find('.Messenger')).toBeNull();
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'chat', roomId: 115 });
+  await open(115);
+  expect(field().value).toBe('기존 대화');
+  await type('');
 });
 
 it('새 대화에서 취소하면 늦은 성공이 도착해도 방을 강제로 열지 않는다', async () => {

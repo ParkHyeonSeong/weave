@@ -8,7 +8,7 @@ import MessengerNewChat from './MessengerNewChat';
 
 const SPLIT_THRESHOLD = 560;
 
-export default function Messenger({ wsRef, activeRoomRef, panelWidth, isMobile, isPip, onPopOut }) {
+export default function Messenger({ wsRef, activeRoomRef, newChatPanelRef, panelWidth, isMobile, isPip, onPopOut }) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('chats');
   const [activeRoomId, setActiveRoomId] = useState(() => {
@@ -119,7 +119,11 @@ export default function Messenger({ wsRef, activeRoomRef, panelWidth, isMobile, 
     return (
       <div className={panelClass} style={panelStyle}>
         {isSplitView && !sidebarCollapsed && listPanel}
-        <div className="Messenger__RoomPanel" style={isSplitView ? undefined : { display: 'contents' }}>
+        <div
+          ref={showNewChat ? newChatPanelRef : null}
+          className="Messenger__RoomPanel"
+          style={isSplitView ? undefined : { display: 'contents' }}
+        >
           {showNewChat ? (
             <MessengerNewChat
               wsRef={wsRef}

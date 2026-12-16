@@ -90,6 +90,7 @@ export default function Layout({ children }) {
   tRef.current = t;
   const wsRef = useRef(null);
   const activeRoomRef = useRef(null);
+  const newChatPanelRef = useRef(null);
   const refreshingRef = useRef(false);
   const rerunRef = useRef(false);
   const { isSupported: isPipSupported, isPipActive, portalContainer: pipContainer, openPip, closePip } = usePictureInPicture();
@@ -124,11 +125,11 @@ export default function Layout({ children }) {
     finally { refreshingRef.current = false; }
   }, []);
 
-  // 모바일 진입 시 사이드바/메신저 자동 닫기
+  // 새 대화는 아직 방별 초안이 없어 모바일 진입 때 자동으로 접으면 작성 내용이 사라진다.
   useEffect(() => {
     if (isMobile) {
       setIsSidebarCollapsed(true);
-      setIsMessengerCollapsed(true);
+      if (!newChatPanelRef.current) setIsMessengerCollapsed(true);
     }
   }, [isMobile]);
 
@@ -561,6 +562,7 @@ export default function Layout({ children }) {
             <Messenger
               wsRef={wsRef}
               activeRoomRef={activeRoomRef}
+              newChatPanelRef={newChatPanelRef}
               panelWidth={isMobile ? undefined : messengerWidth}
               isMobile={isMobile}
               onPopOut={isPipSupported && !isMobile ? openPip : undefined}
