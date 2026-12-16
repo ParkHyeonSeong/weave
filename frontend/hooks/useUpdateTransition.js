@@ -86,20 +86,24 @@ function holdReason(router, activity, mandatory) {
 
 const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
-export default function useUpdateTransition({ router, userId, current, target, recheck, reload, mandatory }) {
+export default function useUpdateTransition({ router, userId, current, target, same, recheck, reload, mandatory }) {
   const activity = useActivity(router.events);
   const [notice, setNotice] = useState(null);
   const request = useRef(null);
+  // 복귀 표식을 쓸 수 없어도 일시적인 서버 대기나 화면 이동으로 같은 전환을 반복하지 않는다.
+  const failure = useRef(null);
   const { pathname, asPath } = router;
 
   useLayoutEffect(() => {
+    if (same || failure.current?.userId !== userId || (target && failure.current?.target !== target)) {
+      failure.current = null;
+    }
     if (!target || !userId) {
       setNotice(null);
       return;
     }
     let live = true;
     let busy = false;
-    let manual = false;
     let unconfirmed = false;
     let navigationTimeout;
     let shownAt = Date.now();
@@ -107,6 +111,13 @@ export default function useUpdateTransition({ router, userId, current, target, r
     const present = (reason, roomId) => {
       if (live) setNotice(old => old?.reason === reason && old.roomId === roomId ? old : { reason, roomId });
     };
+    function failed(reason = 'retry') {
+      if (!live) return;
+      failure.current = { userId, target, reason };
+    }
+    function copyReason() {
+      return failure.current?.reason === 'browserRefresh' ? 'copyBrowser' : 'copy';
+    }
     function active() {
       return live && document.visibilityState === 'visible' && document.hasFocus()
         && sessionUser() === userId && location.href === url && !activity.current.routing;
@@ -123,19 +134,23 @@ export default function useUpdateTransition({ router, userId, current, target, r
       window.stop();
       clearUpdateResume();
       busy = false;
-      manual = true;
-      present('retry');
+      failed();
+      present(isScrumBlocked() && hasUnconfirmedScrum() ? copyReason() : 'retry');
     }
-    async function attempt(explicit = false, copied = false) {
+    async function attempt(action) {
       if (busy || !active()) return;
+      const copied = action === 'copied';
       const state = activity.current;
       const held = holdReason(router, state, mandatory);
       if (held) return present(held.reason, held.roomId);
-      if (isScrumBlocked() && hasUnconfirmedScrum() && !copied) return present('copy');
+      if (isScrumBlocked() && hasUnconfirmedScrum() && !copied) return present(copyReason());
       if (copied && !isScrumBlocked()) return;
-      if (!explicit) {
-        if (unconfirmed && hasUnconfirmedScrum()) return present('unconfirmed');
-        const hold = manual ? 'retry' : reloadHoldReason(target, userId);
+      const hold = failure.current?.reason ?? reloadHoldReason(target, userId);
+      const needsRefresh = hold === 'retry' || hold === 'browserRefresh';
+      // 버튼이 그려진 뒤 저장 확인이 와도 재확인 클릭을 새로고침 동의로 해석하지 않는다.
+      const checkOnly = needsRefresh && !copied && (action === 'check' || hasUnconfirmedScrum());
+      if (!action) {
+        if (checkOnly || (unconfirmed && hasUnconfirmedScrum())) return present('unconfirmed');
         if (hold) return present(hold);
         if (!mandatory && (Date.now() - shownAt < NOTICE_MS || Date.now() - state.last < IDLE_MS)) {
           return present(hasUnconfirmedScrum() ? 'checking' : 'ready');
@@ -152,6 +167,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
           unconfirmed = hasUnconfirmedScrum();
           return;
         }
+        if (checkOnly) return;
         if (!unchanged()) return;
         const fresh = await recheck();
         if (!unchanged() || fresh?.status !== 'ready' || fresh.buildId !== target) return;
@@ -159,11 +175,8 @@ export default function useUpdateTransition({ router, userId, current, target, r
         await nextPaint();
         if (!unchanged()) return;
         const position = pathname === SCRUM ? getScrumPosition() : undefined;
-        if ((pathname === SCRUM && position?.boardId !== Number(router.query.boardId))
-          || !saveUpdateResume(current, target, userId, position)) {
-          manual = true;
-          return;
-        }
+        if (pathname === SCRUM && position?.boardId !== Number(router.query.boardId)) return;
+        if (!saveUpdateResume(current, target, userId, position)) return failed('browserRefresh');
         navigationTimeout = setTimeout(cancelNavigation, NAVIGATION_TIMEOUT_MS);
         window.addEventListener('pagehide', finishNavigation);
         if (copied) allowScrumReloadOnce();
@@ -174,11 +187,15 @@ export default function useUpdateTransition({ router, userId, current, target, r
           finishNavigation();
           clearUpdateResume();
         }
-        manual = true;
+        failed();
       } finally {
         if (live && !leaving) {
           busy = false;
-          present(manual ? 'retry' : unconfirmed ? 'unconfirmed' : 'checking');
+          const blocker = holdReason(router, state, mandatory);
+          if (blocker) present(blocker.reason, blocker.roomId);
+          else if (isScrumBlocked() && hasUnconfirmedScrum()) present(copyReason());
+          else if (unconfirmed) present('unconfirmed');
+          else present(failure.current?.reason ?? (needsRefresh ? hold : 'checking'));
         }
       }
     }
@@ -189,7 +206,7 @@ export default function useUpdateTransition({ router, userId, current, target, r
         cancelNavigation();
       }
     }
-    request.current = copied => attempt(true, copied);
+    request.current = attempt;
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('weave:update-safety', attemptSafety);
     function attemptSafety() { void attempt(); }
@@ -204,6 +221,6 @@ export default function useUpdateTransition({ router, userId, current, target, r
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('weave:update-safety', attemptSafety);
     };
-  }, [userId, current, target, mandatory, recheck, reload, asPath, pathname, activity]);
+  }, [userId, current, target, same, mandatory, recheck, reload, asPath, pathname, activity]);
   return { notice, request };
 }

@@ -80,7 +80,7 @@ export default function ServiceUpdate({ enabled, router, reload = reloadPage }) 
   }, [result, tab?.scrumSchemaVersion]);
 
   const { notice, request } = useUpdateTransition({
-    router, userId, current: tab?.buildId, target, recheck, reload, mandatory,
+    router, userId, current: tab?.buildId, target, same: result?.status === 'same', recheck, reload, mandatory,
   });
 
   useEffect(() => {
@@ -106,7 +106,9 @@ export default function ServiceUpdate({ enabled, router, reload = reloadPage }) 
   const reason = target ? notice?.reason || 'checking' : 'waiting';
   if (reason === 'opening') return <Reopening scrum={!!boardId} />;
   const moving = reason === 'checking' || reason === 'ready';
-  const raised = !moving && (flip !== ['copy', 'comment', 'editing', 'draft', 'chat'].includes(reason));
+  const refreshNeeded = ['retry', 'browserRefresh', 'copyBrowser'].includes(reason);
+  const title = refreshNeeded ? 'refreshTitle' : mandatory ? 'required' : moving ? 'title' : 'paused';
+  const raised = !moving && (flip !== ['copy', 'copyBrowser', 'comment', 'editing', 'draft', 'chat'].includes(reason));
   function openRoom() {
     const current = currentBlocker();
     if (sessionUser() === userId && current?.reason === 'chat' && current.roomId === notice.roomId) {
@@ -118,11 +120,12 @@ export default function ServiceUpdate({ enabled, router, reload = reloadPage }) 
     <aside className={'ServiceUpdate ServiceUpdate--banner' + (moving ? ' is-running' : ' is-held') + (raised ? ' is-raised' : '')} role="status">
       {moving ? <UpdateMark /> : <AlertCircle size={28} aria-hidden="true" />}
       <div>
-        <h2>{t(mandatory ? 'serviceUpdate.required' : moving ? 'serviceUpdate.title' : 'serviceUpdate.paused')}</h2>
+        <h2>{t('serviceUpdate.' + title)}</h2>
         <p>{t('serviceUpdate.' + reason)}</p>
         {reason === 'chat' && notice.roomId && <button onClick={openRoom}>{t('serviceUpdate.showDraft')}</button>}
-        {reason === 'copy' && <button onClick={() => request.current?.(true)}>{t('serviceUpdate.copied')}</button>}
-        {(reason === 'retry' || reason === 'unconfirmed') && <button onClick={() => request.current?.(false)}>{t('common.actions.retry')}</button>}
+        {reason === 'copy' && <button onClick={() => request.current?.('copied')}>{t('serviceUpdate.copied')}</button>}
+        {reason === 'retry' && <button onClick={() => request.current?.('refresh')}>{t('serviceUpdate.refresh')}</button>}
+        {reason === 'unconfirmed' && <button onClick={() => request.current?.('check')}>{t('common.actions.retry')}</button>}
         {reason === 'waiting' && <button onClick={() => recheck()}>{t('common.actions.retry')}</button>}
       </div>
       {moving ? <Steps current={reason === 'checking' ? 1 : 2} /> : (

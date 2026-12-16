@@ -201,8 +201,103 @@ it('stops a stalled navigation before unlocking, retaining only the loop guard',
   expect(sessionStorage.getItem('weave:update-resume')).toBeNull();
   expect(sessionStorage.getItem('weave:update-attempt')).toBeTruthy();
   expect(document.querySelector('dialog')).toBeNull();
-  expect(document.querySelector('.ServiceUpdate button')).toBeTruthy();
+  expect(document.querySelector('.ServiceUpdate h2').textContent).toBe('serviceUpdate.refreshTitle');
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.refresh');
+  await tick(61000);
   expect(reload).toHaveBeenCalledOnce();
+});
+
+it('prioritizes edits, then rechecks before a single manual refresh and handles another failure', async () => {
+  saveUpdateResume('a', 'b', 42);
+  render();
+  let finish;
+  act(() => { finish = beginUpdateBlock('draft'); });
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.draft');
+  expect(document.querySelector('.ServiceUpdate button:not([aria-label])')).toBeNull();
+  act(() => finish());
+  const click = () => act(() => document.querySelector('.ServiceUpdate button').click());
+  const check = Promise.withResolvers();
+  env.check.mockReturnValueOnce(check.promise);
+  click();
+  fire('input');
+  check.resolve(ready);
+  await tick(600);
+  expect(reload).not.toHaveBeenCalled();
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.refresh');
+  reload.mockImplementationOnce(() => { throw Error('navigation'); });
+  click();
+  click();
+  await tick(5000);
+  expect(reload).toHaveBeenCalledOnce();
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.refresh');
+  click();
+  await tick(600);
+  expect(reload).toHaveBeenCalledTimes(2);
+  fire('pagehide');
+});
+
+it('keeps browser instructions without a looping action when the resume mark cannot be written', async () => {
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('storage'); });
+  render();
+  await tick(4000);
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.browserRefresh');
+  expect(document.querySelector('.ServiceUpdate button:not([aria-label])')).toBeNull();
+  storage.mockRestore();
+  env.result = { status: 'waiting' };
+  render();
+  router.asPath = '/?new-route';
+  env.result = ready;
+  render();
+  await tick(65000);
+  expect(reload).not.toHaveBeenCalled();
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.browserRefresh');
+  env.result = { status: 'same', buildId: 'a' };
+  render();
+  expect(document.querySelector('.ServiceUpdate')).toBeNull();
+  env.result = ready;
+  render();
+  await tick(4500);
+  expect(reload).toHaveBeenCalledOnce();
+  fire('pagehide');
+});
+
+it('keeps the copy warning without a broken reopen action when storage fails on an incompatible edit', async () => {
+  env.result = { ...ready, scrumSchemaVersion: 2, serverSchemaVersion: 2 };
+  env.blocked = env.pending = true;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('storage'); });
+  render();
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.copied');
+  act(() => document.querySelector('.ServiceUpdate button').click());
+  await tick(1200);
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.copyBrowser');
+  expect(document.querySelector('.ServiceUpdate button:not([aria-label])')).toBeNull();
+  expect(env.allow).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it('checks new Scrum edits before offering a manual refresh again', async () => {
+  saveUpdateResume('a', 'b', 42);
+  env.pending = true;
+  render();
+  expect(document.querySelector('.ServiceUpdate p').textContent).toBe('serviceUpdate.unconfirmed');
+  env.confirm.mockImplementationOnce(async () => { env.pending = false; return true; });
+  act(() => document.querySelector('.ServiceUpdate button').click());
+  await tick(1000);
+  expect(reload).not.toHaveBeenCalled();
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.refresh');
+});
+
+it('does not reinterpret a stale save-check button as consent to refresh', async () => {
+  saveUpdateResume('a', 'b', 42);
+  env.pending = true;
+  render();
+  const check = document.querySelector('.ServiceUpdate button');
+  expect(check.textContent).toBe('common.actions.retry');
+  env.pending = false;
+  act(() => check.click());
+  await tick(1500);
+  expect(reload).not.toHaveBeenCalled();
+  expect(document.querySelector('.ServiceUpdate button').textContent).toBe('serviceUpdate.refresh');
 });
 
 it.each(['poll', 'hidden'])('cancels a pending reload on %s without stopping future navigation', async change => {
