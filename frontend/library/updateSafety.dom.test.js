@@ -20,15 +20,22 @@ import TaskFullPage from '@/components/Branch/Tasks/TaskFullPage';
 import TrackDetail from '@/components/Track/TrackDetail';
 
 vi.mock('@/library/_axios', () => ({
-  axios: { get: vi.fn(), post: vi.fn(), patch: vi.fn() },
+  axios: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
   getBaseURL: () => '', getWsBaseURL: () => '', refreshAccessToken: async () => null,
 }));
 vi.mock('next/router', () => ({ useRouter: () => router }));
-vi.mock('@/components/Track/SourcePicker/SourcePickerSidebar', () => ({ default: () => null }));
+vi.mock('@/components/Track/SourcePicker/SourcePickerSidebar', () => ({
+  default: ({ onUnparticipateBranch }) => (
+    <button id="remove-branch" onClick={() => onUnparticipateBranch(8, 'Alpha')} />
+  ),
+}));
 vi.mock('@/components/Track/Flow/TrackFlowCanvas', () => ({
-  default: ({ onItemPositionChange, onSourceDrop }) => (
+  default: ({ onItemPositionChange, onSourceDrop, onItemDelete }) => (
     <>
       <button id="move" onClick={() => onItemPositionChange(4, { x: 30, y: 50 })} />
+      <button id="move-next" onClick={() => onItemPositionChange(4, { x: 41, y: 60 })} />
+      <button id="move-other" onClick={() => onItemPositionChange(6, { x: 70, y: 90 })} />
+      <button id="delete-item" onClick={() => onItemDelete(4)} />
       <button id="drop" onClick={() => onSourceDrop({ task_id: 5 }, { x: 20, y: 40 })} />
     </>
   ),
@@ -66,6 +73,7 @@ beforeEach(() => {
   axios.get.mockImplementation(async url => {
     if (url === '/chat/users') return { data: { status: true, users: [{ user_id: 8, username: 'Jo' }] } };
     if (url === '/tracks/3') return { data: { status: true, track: { track_id: 3, track_name: 'T' } } };
+    if (url === '/tracks/3/items') return { data: { status: true, items: [{ item_id: 4, title: 'First' }, { item_id: 6, title: 'Second' }] } };
     if (url === '/branches/3/tasks/7') return { data: { status: true, task: {
       task_id: 7, branch_id: 3, title: 'Before', task_type: 'task', status: 'todo', labels: [], assignees: [], subtasks: [],
     } } };
@@ -489,6 +497,114 @@ it('트랙에 연달아 놓은 카드가 대기열에 들어간 순간부터 마
   expect(reasons()).toEqual([]);
 });
 
+it('다른 카드가 저장돼도 실패한 카드의 최신 좌표만 다시 저장한다', async () => {
+  vi.useFakeTimers();
+  const retry = Promise.withResolvers();
+  axios.patch.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(ok).mockReturnValueOnce(retry.promise);
+  await render(<TrackDetail />);
+  await click('#move');
+  await click('#move-next');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await click('#move-other');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(reasons()).toContain('failed');
+  expect(find('.Track__PositionError')?.textContent).toContain('First');
+  await click('.Track__PositionError button');
+  expect(axios.patch).toHaveBeenLastCalledWith('/tracks/3/items/positions', {
+    positions: [{ item_id: 4, position_x: 41, position_y: 60 }],
+  });
+  expect(reasons()).toContain('saving');
+  await act(async () => retry.resolve(ok));
+  expect(reasons()).toEqual([]);
+  expect(find('.Track__PositionError')).toBeNull();
+});
+
+it('위치 저장 실패 후 카드를 삭제하면 그 좌표를 재전송하지 않는다', async () => {
+  vi.useFakeTimers();
+  axios.patch.mockResolvedValueOnce(rejected);
+  axios.delete.mockResolvedValueOnce(ok);
+  await render(<TrackDetail />);
+  await click('#move');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(reasons()).toContain('failed');
+  await click('#delete-item');
+  expect(axios.delete).toHaveBeenCalledWith('/tracks/3/items/4');
+  expect(reasons()).toEqual([]);
+  expect(find('.Track__PositionError')).toBeNull();
+});
+
+it.each([
+  ['일반', { item_id: 4, branch_id: 8, title: 'First' }],
+  ['접근 제한', { item_id: 4, restricted: true, restricted_hint: 'Alpha' }],
+])('트랙에서 브랜치 참여를 해제하면 삭제된 %s 카드의 대기 중인 재시도를 보내지 않는다', async (_, first) => {
+  vi.useFakeTimers();
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const second = { item_id: 6, branch_id: 9, title: 'Second' };
+  let items = [first, second];
+  const get = axios.get.getMockImplementation();
+  axios.get.mockImplementation(async url => url === '/tracks/3/items' ? { data: { status: true, items } } : get(url));
+  const saving = Promise.withResolvers();
+  axios.patch.mockResolvedValueOnce(rejected).mockReturnValueOnce(saving.promise);
+  axios.delete.mockImplementationOnce(async () => {
+    items = [second];
+    return ok;
+  });
+  await render(<TrackDetail />);
+  await click('#move');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await click('#move-other');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await click('.Track__PositionError button');
+  await click('#remove-branch');
+  expect(axios.delete).toHaveBeenCalledWith('/tracks/3/branches/8');
+  expect(reasons()).toContain('saving');
+  await act(async () => saving.resolve(ok));
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(reasons()).toEqual([]);
+  expect(find('.Track__PositionError')).toBeNull();
+});
+
+it('트랙에서 삭제가 거절된 카드의 실패는 다른 카드의 재시도로 해제되지 않는다', async () => {
+  vi.useFakeTimers();
+  const deletion = Promise.withResolvers();
+  axios.patch.mockResolvedValueOnce(rejected);
+  axios.delete.mockReturnValueOnce(deletion.promise);
+  await render(<TrackDetail />);
+  await click('#move');
+  await click('#move-other');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  await click('#delete-item');
+  await click('.Track__PositionError button');
+  expect(axios.patch).toHaveBeenLastCalledWith('/tracks/3/items/positions', {
+    positions: [{ item_id: 6, position_x: 70, position_y: 90 }],
+  });
+  await act(async () => deletion.resolve(rejected));
+  expect(find('.Track__PositionError')?.textContent).toContain('First');
+  expect(reasons()).toContain('failed');
+});
+
+it('트랙 재시도 중 다시 옮긴 좌표는 이전 요청을 기다린 뒤 최신 값만 저장한다', async () => {
+  vi.useFakeTimers();
+  const retry = Promise.withResolvers();
+  const tick = () => act(async () => vi.advanceTimersByTimeAsync(500));
+  const saved = [];
+  axios.patch.mockResolvedValueOnce(rejected).mockImplementation(async (_, { positions }) => {
+    if (positions[0].position_x === 30) await retry.promise;
+    saved.push(positions[0].position_x);
+    return ok;
+  });
+  await render(<TrackDetail />);
+  await click('#move');
+  await tick();
+  await click('.Track__PositionError button');
+  await click('#move-next');
+  await tick();
+  expect(reasons()).toContain('saving');
+  await act(async () => retry.resolve());
+  expect(saved).toEqual([30, 41]);
+  expect(reasons()).toEqual([]);
+});
+
 it('트랙 위치 변경 500ms 예약과 각 저장 요청이 모두 끝나야 해제한다', async () => {
   vi.useFakeTimers();
   const first = Promise.withResolvers();
@@ -506,9 +622,11 @@ it('트랙 위치 변경 500ms 예약과 각 저장 요청이 모두 끝나야 �
   expect(reasons()).toContain('saving');
   await click('#move');
   await tick(500);
-  await act(async () => second.resolve(rejected));
-  expect(reasons()).toContain('failed');
+  expect(axios.patch).toHaveBeenCalledTimes(1);
   await act(async () => first.resolve(ok));
+  expect(axios.patch).toHaveBeenCalledTimes(2);
+  expect(reasons()).toContain('saving');
+  await act(async () => second.resolve(rejected));
   expect(reasons()).toContain('failed');
   await click('#move');
   await tick(500);

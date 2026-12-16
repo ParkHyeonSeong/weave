@@ -2440,6 +2440,8 @@ const en = {
       unparticipateWithItems: 'Removing "{{name}}" from this track also removes its {{items}} items. Continue?',
       unparticipateConfirm: 'Remove "{{name}}" from this track?',
       removeBranchFailed: 'Could not remove the branch',
+      positionFailed: 'Couldn’t save card positions ({{cards}}).',
+      retryPositions: 'Save again',
       addTaskFailed: 'Could not add the task',
       deleteItemFailed: 'Could not remove the item. Please try again.',
       selfLinkFailed: 'You cannot link an item to itself',

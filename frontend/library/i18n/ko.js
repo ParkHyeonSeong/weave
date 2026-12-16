@@ -2439,6 +2439,8 @@ const ko = {
       unparticipateWithItems: '"{{name}}" branch를 Track에서 빼면 그 branch의 {{items}}개 item이 함께 제거됩니다. 계속할까요?',
       unparticipateConfirm: '"{{name}}" branch를 Track에서 빼시겠어요?',
       removeBranchFailed: 'Branch 제거 실패',
+      positionFailed: '카드 위치를 저장하지 못했어요. ({{cards}})',
+      retryPositions: '다시 저장',
       addTaskFailed: 'Task 추가 실패',
       deleteItemFailed: 'Item 삭제 실패. 다시 시도해주세요.',
       selfLinkFailed: '자기 자신과 연결할 수 없어요',

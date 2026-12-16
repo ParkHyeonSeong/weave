@@ -2,7 +2,6 @@ import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { axios } from '@/library/_axios';
 import { beginUpdateBlock, useUpdateBlocker } from '@/library/updateSafety';
-import useSaveBlocker from '@/hooks/useSaveBlocker';
 import TrackHeader from './TrackHeader';
 import SourcePickerSidebar from './SourcePicker/SourcePickerSidebar';
 import TrackFlowCanvas from './Flow/TrackFlowCanvas';
@@ -85,10 +84,14 @@ export default function TrackDetail() {
 
   // debounced position save용 ref
   const positionSaveTimer = useRef(null);
+  const positionQueue = useRef(Promise.resolve());
   const pendingPositions = useRef(new Map());
+  const latestPositions = useRef(new Map());
   const [positionsQueued, setPositionsQueued] = useState(false);
-  const trackSave = useSaveBlocker(trackId);
+  const [failedPositions, setFailedPositions] = useState([]);
+  const failedItems = items.filter(item => failedPositions.includes(item.item_id));
   useUpdateBlocker('saving', positionsQueued);
+  useUpdateBlocker('failed', failedItems.length > 0);
   useUpdateBlocker('editing', !!bulkAddMode);
 
   // SourcePicker 재조회 트리거: items add/remove마다 +1
@@ -168,10 +171,16 @@ export default function TrackDetail() {
     if (trackId) router.push(`/tracks/${trackId}/settings`);
   }, [router, trackId]);
 
-  // 마운트 해제 시 pending position 즉시 flush 안 함 (다음 fetch에서 서버 상태로 덮어씀)
-  useEffect(() => () => {
-    if (positionSaveTimer.current) clearTimeout(positionSaveTimer.current);
-  }, []);
+  useEffect(() => {
+    setPositionsQueued(false);
+    setFailedPositions([]);
+    return () => {
+      clearTimeout(positionSaveTimer.current);
+      positionQueue.current = Promise.resolve();
+      pendingPositions.current.clear();
+      latestPositions.current.clear();
+    };
+  }, [trackId]);
 
   // -- 파생 상태 ----------------------------------------------------------
   const selectedItem = useMemo(
@@ -225,20 +234,21 @@ export default function TrackDetail() {
     [members]
   );
 
-  const itemsByBranchId = useMemo(() => {
-    const m = new Map();
-    items.forEach((it) => {
-      if (it.restricted || !it.branch_id) return;
-      m.set(it.branch_id, (m.get(it.branch_id) || 0) + 1);
-    });
-    return m;
-  }, [items]);
+  const discardItemPosition = useCallback((itemId) => {
+    if (!latestPositions.current.delete(itemId)) return;
+    pendingPositions.current.delete(itemId);
+    if (!pendingPositions.current.size) {
+      clearTimeout(positionSaveTimer.current);
+      setPositionsQueued(false);
+    }
+    setFailedPositions(previous => previous.filter(id => id !== itemId));
+  }, []);
 
   // -- Branch unparticipate (sidebar X 버튼) --------------------------------
   const handleUnparticipateBranch = useCallback(async (branchId, branchName) => {
-    const itemCount = itemsByBranchId.get(branchId) || 0;
-    const msg = itemCount > 0
-      ? t('track.detail.unparticipateWithItems', { name: branchName, items: itemCount })
+    const branchItems = items.filter(item => item.branch_id === branchId);
+    const msg = branchItems.length > 0
+      ? t('track.detail.unparticipateWithItems', { name: branchName, items: branchItems.length })
       : t('track.detail.unparticipateConfirm', { name: branchName });
     if (!window.confirm(msg)) return;
     try {
@@ -249,19 +259,28 @@ export default function TrackDetail() {
         showToast(msg, 'error');
         return;
       }
+      for (const item of branchItems) discardItemPosition(item.item_id);
       const [branchesRes, itemsRes, linksRes] = await Promise.all([
         axios.get(`/tracks/${trackId}/branches`),
         axios.get(`/tracks/${trackId}/items`),
         axios.get(`/tracks/${trackId}/links`),
       ]);
       if (branchesRes.data.status) setParticipatingBranches(branchesRes.data.branches);
-      if (itemsRes.data.status) setItems(itemsRes.data.items.map(normalizeItem));
+      if (itemsRes.data.status) {
+        const remaining = itemsRes.data.items.map(normalizeItem);
+        // 접근 제한 카드는 branch_id가 없어 재조회 결과로 삭제 여부를 확인한다.
+        const remainingIds = new Set(remaining.map(item => item.item_id));
+        for (const item of items) {
+          if (item.restricted && !remainingIds.has(item.item_id)) discardItemPosition(item.item_id);
+        }
+        setItems(remaining);
+      }
       if (linksRes.data.status) setLinks(linksRes.data.links);
       setSourceReloadKey((k) => k + 1);
     } catch {
       showToast(t('track.detail.removeBranchFailed'), 'error');
     }
-  }, [trackId, itemsByBranchId, t]);
+  }, [trackId, items, discardItemPosition, t]);
 
   // -- Items handlers -----------------------------------------------------
 
@@ -303,17 +322,44 @@ export default function TrackDetail() {
     dropQueueRef.current = next;
   }, [trackId, t]);
 
-  const flushPositionsNow = useCallback(async () => {
-    if (pendingPositions.current.size === 0) return;
-    const positions = Array.from(pendingPositions.current.entries()).map(
-      ([item_id, pos]) => ({ item_id, position_x: pos.x, position_y: pos.y })
-    );
-    pendingPositions.current.clear();
-    setPositionsQueued(false);
-    try {
-      await trackSave(positions.map(p => p.item_id), axios.patch(`/tracks/${trackId}/items/positions`, { positions }));
-    } catch {}
-  }, [trackId, trackSave]);
+  const savePositions = useCallback((batch) => {
+    if (!batch.size) return;
+    const finish = beginUpdateBlock('saving');
+    // 재시도한 좌표가 이후 이동을 덮지 않도록 서버에도 순서대로 보낸다.
+    positionQueue.current = positionQueue.current.then(async () => {
+      const positions = [];
+      for (const [item_id, pos] of batch) {
+        if (latestPositions.current.get(item_id) !== pos) continue;
+        positions.push({ item_id, position_x: pos.x, position_y: pos.y });
+      }
+      if (!positions.length) return;
+      let saved = false;
+      try {
+        const response = await axios.patch(`/tracks/${trackId}/items/positions`, { positions });
+        saved = response.data.status === true;
+      } catch {
+        // 응답이 유실돼도 같은 좌표로 다시 저장할 수 있다.
+      }
+      const failed = [];
+      for (const [id, position] of batch) {
+        // 같은 카드를 다시 옮겼거나 삭제했으면 늦은 응답으로 이전 좌표를 복구하지 않는다.
+        if (latestPositions.current.get(id) !== position) continue;
+        if (saved) latestPositions.current.delete(id);
+        else failed.push(id);
+      }
+      if (failed.length) setFailedPositions(previous => [...previous, ...failed]);
+    }).finally(finish);
+  }, [trackId]);
+
+  const retryPositions = () => {
+    const batch = new Map();
+    for (const { item_id } of failedItems) {
+      const position = latestPositions.current.get(item_id);
+      if (position && !pendingPositions.current.has(item_id)) batch.set(item_id, position);
+    }
+    setFailedPositions(previous => previous.filter(id => !batch.has(id)));
+    savePositions(batch);
+  };
 
   const handleItemPositionChange = useCallback((itemId, position) => {
     // 낙관적 갱신
@@ -321,13 +367,21 @@ export default function TrackDetail() {
       it.item_id === itemId ? { ...it, position } : it
     ));
     // 누적 후 debounced 저장
+    latestPositions.current.set(itemId, position);
     pendingPositions.current.set(itemId, position);
+    setFailedPositions(previous => previous.filter(id => id !== itemId));
     setPositionsQueued(true);
     if (positionSaveTimer.current) clearTimeout(positionSaveTimer.current);
-    positionSaveTimer.current = setTimeout(flushPositionsNow, 500);
-  }, [flushPositionsNow]);
+    positionSaveTimer.current = setTimeout(() => {
+      const batch = pendingPositions.current;
+      pendingPositions.current = new Map();
+      setPositionsQueued(false);
+      savePositions(batch);
+    }, 500);
+  }, [savePositions]);
 
   const handleItemDelete = useCallback(async (itemId) => {
+    const finish = beginUpdateBlock('saving');
     // 낙관적 제거 + 실패 시 rollback을 위해 직전 상태 보관
     let snapshot;
     setItems((prev) => {
@@ -338,6 +392,7 @@ export default function TrackDetail() {
     try {
       const res = await axios.delete(`/tracks/${trackId}/items/${itemId}`);
       if (!res.data?.status) throw new Error(getErrorCode(res.data) ?? 'DELETE_FAILED');
+      discardItemPosition(itemId);
       setSourceReloadKey((k) => k + 1);
     } catch (err) {
       // 롤백 + 사용자 알림
@@ -345,8 +400,10 @@ export default function TrackDetail() {
       window.dispatchEvent(new CustomEvent('toast', {
         detail: { message: t('track.detail.deleteItemFailed'), type: 'error' },
       }));
+    } finally {
+      finish();
     }
-  }, [trackId, selectedItemId, t]);
+  }, [trackId, selectedItemId, discardItemPosition, t]);
 
   const handleLinkCreate = useCallback(async (sourceItemId, targetItemId) => {
     if (sourceItemId === targetItemId) return;
@@ -455,6 +512,12 @@ export default function TrackDetail() {
         onOpenSettings={handleOpenSettings}
       />
 
+      {failedItems.length > 0 && (
+        <div className="Track__PositionError" role="alert">
+          <span>{t('track.detail.positionFailed', { cards: failedItems.map(item => item.title || '#' + item.item_id).join(', ') })}</span>
+          <button type="button" onClick={retryPositions}>{t('track.detail.retryPositions')}</button>
+        </div>
+      )}
       <div className="Track__Body">
         <SourcePickerSidebar
           trackId={trackId}
