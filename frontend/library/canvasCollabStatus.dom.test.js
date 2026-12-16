@@ -68,6 +68,12 @@ const click = (el) => act(async () => { el.dispatchEvent(new MouseEvent('click',
 const btn = (t) => [...document.querySelectorAll('button')].find((b) => b.textContent.includes(t));
 const statusText = (sel) => document.querySelector(sel)?.textContent ?? null;
 const change = (html) => act(async () => { dynProps.filter((p) => p.onHtmlChange).at(-1).onHtmlChange(html); });
+const changeTitle = (text) => act(async () => {
+  const title = document.querySelector('.CanvasPageView__TitleInput');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(title, text);
+  title.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const saveError = () => document.querySelector('[role="alert"]')?.textContent;
 const wait5s = () => act(async () => { await vi.advanceTimersByTimeAsync(5000); });
 const savedContents = () => axios.patch.mock.calls.map(([, body]) => body.content);
 const clickClose = () => click(btn('Close'));
@@ -104,25 +110,134 @@ afterEach(() => {
   if (root) { act(() => root.unmount()); root = null; }
 });
 
-it('문서 제목 저장은 1초 기다리며, 닫기 때 거절된 제목은 본문 저장으로 해제되지 않는다', async () => {
+it('제목만 거절되면 본문은 한 번만 저장하고, 입력한 제목을 그대로 재시도한다', async () => {
   await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
   const title = document.querySelector('.CanvasPageView__TitleInput');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(title, '제목');
-    title.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await changeTitle('제목');
   expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
   expect(axios.patch).not.toHaveBeenCalled();
-  axios.patch.mockResolvedValue({ data: { status: false } });
+  axios.patch.mockResolvedValueOnce({ data: { status: false } });
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(axios.patch).toHaveBeenCalledWith('/canvases/3/pages/9', { title: '제목' });
+  expect(saveError()).toContain('title');
+  await change('<p>새 본문</p>');
+  await wait5s();
+  axios.patch.mockRejectedValueOnce(new Error('offline'));
+  await pressCmdS();
+  expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
+  expect(document.querySelector('.CanvasPageView__TitleInput')).toBe(title);
+  expect(title.value).toBe('제목');
+  await click(btn('Retry'));
+  expect(axios.patch.mock.calls.map(([, body]) => body)).toEqual([
+    { title: '제목' }, { content: '<p>새 본문</p>', origin: 'editor' }, { title: '제목' }, { title: '제목' },
+  ]);
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it('제목 저장 중 바뀐 최신 제목만 이어서 저장하고 늦은 응답 때문에 덮어쓰지 않는다', async () => {
+  const first = Promise.withResolvers();
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  axios.patch.mockReturnValueOnce(first.promise);
+  await changeTitle('첫 제목');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await changeTitle('둘째 제목');
+  await pressCmdS();
+  await changeTitle('마지막 제목');
+  await wait5s();
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  await act(async () => first.resolve({ data: { status: true } }));
+  expect(axios.patch.mock.calls.map(([, body]) => body.title)).toEqual(['첫 제목', '마지막 제목']);
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it('제목을 원래 값으로 되돌리면 변경되지 않은 제목은 다시 저장하지 않는다', async () => {
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  await changeTitle('초안');
+  await changeTitle('P');
+  await clickClose();
+  await wait5s();
+  expect(axios.patch).not.toHaveBeenCalled();
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it('제목을 지워 취소할 때 먼저 보낸 제목의 저장이 끝난 뒤에만 다시 읽고 닫는다', async () => {
+  const first = Promise.withResolvers();
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  const reads = axios.get.mock.calls.length;
+  axios.patch.mockReturnValueOnce(first.promise);
+  await changeTitle('먼저 보낸 제목');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await changeTitle('');
+  await clickClose();
+  const pending = {
+    reads: axios.get.mock.calls.length,
+    title: document.querySelector('.CanvasPageView__TitleInput')?.value,
+    saving: getUpdateBlockers().some(item => item.reason === 'saving'),
+  };
+  const original = globalThis.__GET;
+  globalThis.__GET = url => url === '/canvases/3/pages/9'
+    ? { status: true, page: { ...original(url).page, title: '먼저 보낸 제목' } }
+    : original(url);
+  await act(async () => first.resolve({ data: { status: true } }));
+  expect(pending).toEqual({ reads, title: '', saving: true });
+  expect(axios.get).toHaveBeenCalledTimes(reads + 1);
+  expect(axios.patch.mock.calls.map(([, body]) => body.title)).toEqual(['먼저 보낸 제목']);
+  expect(document.querySelector('.CanvasPageView__Title')?.textContent).toBe('먼저 보낸 제목');
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it('서버가 거절한 제목을 원래대로 돌리면 재전송 없이 해당 실패만 해제한다', async () => {
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  axios.patch.mockResolvedValueOnce({ data: { status: false } });
+  await changeTitle('거절된 제목');
   await clickClose();
   expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
-  axios.patch.mockResolvedValue({ data: { status: true } });
-  await click(btn('Edit'));
-  await change('<p>다른 변경</p>');
+  await changeTitle('P');
+  await wait5s();
+  expect(getUpdateBlockers()).toEqual([{ reason: 'editing' }]);
   await clickClose();
-  expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it.each([
+  ['거절', { status: false }, ['A']],
+  ['성공', { status: true }, ['A', 'P']],
+  ['응답 유실', null, ['A', 'P']],
+])('제목 저장 도중 원래 제목으로 돌리면 처리 결과(%s)에 따라 필요한 변경만 보낸다', async (_, result, titles) => {
+  const first = Promise.withResolvers();
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  axios.patch.mockReturnValueOnce(first.promise);
+  await changeTitle('A');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await changeTitle('P');
+  await pressCmdS();
+  expect(axios.patch).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    if (result) first.resolve({ data: result });
+    else first.reject(new Error('offline'));
+  });
+  expect(axios.patch.mock.calls.map(([, body]) => body.title)).toEqual(titles);
+  expect(getUpdateBlockers()).toEqual([]);
+});
+
+it('본문과 제목이 모두 실패하면 둘 다 알리고 성공한 제목은 다시 보내지 않는다', async () => {
+  await enterEdit(CanvasPageView, { canvasId: '3', pageId: '9' });
+  await changeTitle('새 제목');
+  await change('<p>수정</p>');
+  axios.patch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data: { status: false } });
+  await clickClose();
+  expect(saveError()).toContain('title');
+  expect(saveError()).toContain('content');
+  await changeTitle('수정한 제목');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(saveError()).toContain('content');
+  expect(saveError()).not.toContain('title');
+  await click(btn('Retry'));
+  const bodies = axios.patch.mock.calls.map(([, body]) => body);
+  expect(bodies.filter(body => body.title)).toEqual([{ title: '새 제목' }, { title: '수정한 제목' }]);
+  expect(bodies.filter(body => body.content).map(body => body.content)).toEqual(['<p>수정</p>', '<p>수정</p>']);
+  expect(getUpdateBlockers()).toEqual([]);
 });
 
 it('Typst 원문을 전부 지운 경우에도 닫기 저장 응답까지 기다린다', async () => {
@@ -134,7 +249,10 @@ it('Typst 원문을 전부 지운 경우에도 닫기 저장 응답까지 기다
   await clickClose();
   expect(axios.patch).toHaveBeenCalledWith('/canvases/3/pages/9', { content: '', origin: 'editor' });
   expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
-  await act(async () => patch.resolve({ data: { status: true } }));
+  await act(async () => patch.resolve({ data: { status: false } }));
+  expect(saveError()).toContain('content');
+  await click(btn('Retry'));
+  expect(savedContents()).toEqual(['', '']);
   expect(getUpdateBlockers()).toEqual([]);
 });
 
@@ -151,22 +269,28 @@ describe.each(VIEWS)('%s 편집 상단 문구', (_name, View, query, sel, closeP
     axios.patch.mockResolvedValueOnce({ data: { status: false } });
     await clickClose();
     expect(reasons()).toContain('failed');
-    await click(btn('Edit'));
+    expect(reasons()).toContain('editing');
     await change('<p>다시 저장</p>');
     await clickClose();
+    expect(savedContents()).toEqual(['<p>새 본문</p>', '<p>새 본문</p>', '<p>다시 저장</p>']);
     expect(reasons()).toEqual([]);
     expect(document.querySelector('[data-update-screen]')?.dataset.updateScreen).toBe(query.pageId ? 'page' : 'canvas');
   });
 
-  it('편집기를 닫았어도 5초 예약으로 시작한 이전 요청의 응답까지 기다린다', async () => {
+  it('이미 저장 중이면 닫기를 연달아 눌러도 같은 내용을 다시 쓰지 않고 실패 시 편집을 유지한다', async () => {
     const patch = Promise.withResolvers();
     axios.patch.mockReturnValueOnce(patch.promise);
     await enterEdit(View, query);
     await change('<p>본문</p>');
     await wait5s();
     await clickClose();
+    await clickClose();
+    expect(axios.patch).toHaveBeenCalledTimes(1);
     expect(getUpdateBlockers()).toContainEqual({ reason: 'saving' });
     await act(async () => patch.resolve({ data: { status: false } }));
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'failed' });
+    await click(btn('Retry'));
+    expect(savedContents()).toEqual(['<p>본문</p>', '<p>본문</p>']);
     expect(getUpdateBlockers()).toEqual([]);
   });
 
@@ -259,8 +383,8 @@ describe.each(VIEWS)('%s 편집 상단 문구', (_name, View, query, sel, closeP
     expect(confirm).toHaveBeenCalledTimes(1);         // 파기 직전, 최신 상태로 다시 물었다
     expect(statusText(sel)).not.toBeNull();           // 취소 → 편집기가 남는다
     expect(savedContents()).toEqual(['<p>a</p>', '<p>ab</p>']);   // 기다리는 사이 바뀐 내용도 저장했다
-    await wait5s();                                   // 새 입력의 저장 예약(debounce)과 버퍼도 그대로다
-    expect(savedContents()).toEqual(['<p>a</p>', '<p>ab</p>', '<p>ab</p>']);
+    await wait5s();                                   // 이미 저장한 변경은 예약 시각에 다시 보내지 않는다
+    expect(savedContents()).toEqual(['<p>a</p>', '<p>ab</p>']);
   });
 
   it.each(closePaths)('%s: 닫기 저장 중 생긴 확인 안 된 새 입력을 알고도 닫으면 그 내용까지 저장하고 닫는다', async (_path, close) => {
@@ -279,8 +403,6 @@ describe.each(VIEWS)('%s 편집 상단 문구', (_name, View, query, sel, closeP
     expect(savedContents()).toEqual(['<p>a</p>', '<p>ab</p>']);
   });
 
-  // 다시 편집할 때의 문구는 지난 세션의 닫기 저장 결과에서 시작한다. 편집기가 들어올 때 onHtmlChange를 부르지 않으면
-  // (Typst 편집기, 이 모의 편집기) 새 입력 전까지 문구가 바뀌지 않으므로 지난 세션의 "Saving…"이 남으면 안 된다.
   it('저장 예약이 끝나기 전에 닫았다가 다시 편집하면 지난 세션의 "Saving…"이 남지 않는다', async () => {
     await enterEdit(View, query);
     await change('<p>a</p>');
@@ -302,49 +424,87 @@ describe.each(VIEWS)('%s 편집 상단 문구', (_name, View, query, sel, closeP
     expect(statusText(sel)).toContain('Saved');
   });
 
-  it('닫기 저장이 실패했으면 다시 편집할 때 "Couldn\'t save"', async () => {
+  it.each(closePaths)('%s: 저장 실패 시 편집기를 열어 둔 채 최신 내용을 재시도한다', async (_path, close) => {
     await enterEdit(View, query);
+    const reads = axios.get.mock.calls.length;
+    const session = document.querySelector(sel);
     await change('<p>a</p>');
     axios.patch.mockRejectedValueOnce(new Error('500'));
-    await clickClose();                               // 닫기 저장 실패 — 확인 안 된 입력이 없으니 그대로 닫힌다
+    await close();
+    expect(document.querySelector(sel)).toBe(session);
+    expect(saveError()).toContain('content');
+    await wait5s();
+    expect(savedContents()).toEqual(['<p>a</p>']);
+    expect(axios.get).toHaveBeenCalledTimes(reads);
+    await click(btn('Retry'));
+    expect(savedContents()).toEqual(['<p>a</p>', '<p>a</p>']);
     expect(statusText(sel)).toBeNull();
-    await click(btn('Edit'));
-    expect(statusText(sel)).toContain("Couldn't save");
+    expect(axios.get.mock.calls.length).toBeGreaterThan(reads);
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
-  it('저장이 실패한 뒤 수정 없이 편집을 열었다 닫으면 저장 요청이 없고 "Couldn\'t save"가 그대로다 — 실제 저장이 성공해야 "Saved"', async () => {
+  it('늦게 도착한 첫 닫기 조회가 다음 편집에서 저장한 본문을 덮지 않는다', async () => {
+    await enterEdit(View, query);
+    const original = globalThis.__GET;
+    const first = Promise.withResolvers();
+    const pageURL = '/canvases/3/pages/9';
+    const page = original(pageURL).page;
+    if (!query.pageId) axios.get.mockResolvedValueOnce({ data: original('/canvases/3/pages') });
+    axios.get.mockReturnValueOnce(first.promise);
+    await change('<p>중간 저장본</p>');
+    await clickClose();
+    await click(btn('Edit'));
+    await change('<p>마지막 저장본</p>');
+    globalThis.__GET = url => url === pageURL
+      ? { status: true, page: { ...page, content: '<p>마지막 저장본</p>' } }
+      : original(url);
+    await clickClose();
+    const content = () => document.querySelector('.CanvasPageView__Content, .CanvasOverview__OverviewContent')?.textContent;
+    expect(content()).toBe('마지막 저장본');
+    await act(async () => first.resolve({ data: { status: true, page: { ...page, content: '<p>중간 저장본</p>' } } }));
+    expect(content()).toBe('마지막 저장본');
+  });
+
+  it('저장하지 않고 나갈 때는 미전송까지 경고하고 확인한 경우에만 닫는다', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await enterEdit(View, query);
     await change('<p>a</p>');
     axios.patch.mockRejectedValueOnce(new Error('500'));
-    await clickClose();                               // 닫기 저장 실패
-    await click(btn('Edit'));
-    expect(statusText(sel)).toContain("Couldn't save");
-    const patches = axios.patch.mock.calls.length;
-    await clickClose();                               // 수정 없이 닫기 — 저장 시도 없음
-    expect(axios.patch.mock.calls.length).toBe(patches);
-    await click(btn('Edit'));
-    expect(statusText(sel)).toContain("Couldn't save");
-    expect(axios.patch.mock.calls.length).toBe(patches);
-    await change('<p>ab</p>');                        // 이번엔 고치고 닫는다 — 닫기 저장 성공
     await clickClose();
-    expect(axios.patch.mock.calls.length).toBe(patches + 1);
+    await act(async () => { collabStore.set({ connection: 'reconnecting', pending: true }); });
+    await click(btn('Leave without saving'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toContain('server');
+    expect(getUpdateBlockers()).toContainEqual({ reason: 'editing' });
+    confirm.mockReturnValue(true);
+    await click(btn('Leave without saving'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(statusText(sel)).toBeNull();
+    expect(savedContents()).toEqual(['<p>a</p>']);
+    expect(getUpdateBlockers()).toEqual([]);
+    await act(async () => { collabStore.set(DELIVERED); });
     await click(btn('Edit'));
     expect(statusText(sel)).toContain('Saved');
   });
 
-  it('닫기 전에 날아간 저장이 다음 편집 중에 늦게 끝나도 문구를 덮지 않는다', async () => {
-    let failLate;
-    axios.patch.mockImplementationOnce(() => new Promise((_, reject) => { failLate = () => reject(new Error('500')); }));
+  it('닫기 직전 두 차례 모두 후속 입력이 있으면 새 글을 버리지 않고 그 상태로 편집을 계속한다', async () => {
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    axios.patch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     await enterEdit(View, query);
     await change('<p>a</p>');
-    await wait5s();                                   // 저장 예약의 PATCH가 진행 중
-    await clickClose();                               // 닫기 저장(두 번째 PATCH)은 성공
-    await click(btn('Edit'));
-    await act(async () => { failLate(); });           // 지난 세션의 PATCH가 이제야 실패
-    expect(statusText(sel)).toContain('Saved');
+    await clickClose();
+    await change('<p>ab</p>');
+    await act(async () => first.resolve({ data: { status: true } }));
+    await change('<p>abc</p>');
+    await act(async () => second.resolve({ data: { status: true } }));
+    expect(statusText(sel)).toContain('Saving…');
+    await clickClose();
+    expect(savedContents()).toEqual(['<p>a</p>', '<p>ab</p>', '<p>abc</p>']);
+    expect(getUpdateBlockers()).toEqual([]);
   });
 
-  it('파기 직전 확인에서 취소하면 저장 문구를 건드리지 않는다 — 새 입력의 저장이 끝나기 전에는 "Saved"가 아니다', async () => {
+  it('파기 직전 취소할 때도 미전송 중에는 저장 완료 문구를 표시하지 않는다', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     let finishFirst;
     axios.patch.mockImplementationOnce(() => new Promise((r) => { finishFirst = () => r({ data: { status: true } }); }));
@@ -356,9 +516,8 @@ describe.each(VIEWS)('%s 편집 상단 문구', (_name, View, query, sel, closeP
     await act(async () => { finishFirst(); });
     await act(async () => {});
     expect(confirm).toHaveBeenCalledTimes(1);         // 파기 직전에 물었고 취소했다
-    await act(async () => { collabStore.set({ status: 'connected', ...DELIVERED }); });   // 다시 연결·전달 확인
-    expect(statusText(sel)).toContain('Saving…');     // 새 입력의 저장 예약이 아직 남아 있다
-    await wait5s();
+    expect(statusText(sel)).not.toContain('Saved');
+    await act(async () => { collabStore.set({ status: 'connected', ...DELIVERED }); });
     expect(statusText(sel)).toContain('Saved');
   });
 });

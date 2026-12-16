@@ -1,5 +1,30 @@
 @use '../../variables' as *;
 
+.CanvasSaveError {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: $space-2;
+  margin-bottom: $space-3;
+  font-size: $font-size-sm;
+
+  span {
+    margin-right: auto;
+    color: $color-error;
+  }
+
+  button {
+    padding: $space-1 $space-2;
+    border-radius: $radius-md;
+    font-weight: $font-weight-medium;
+    color: $color-text-secondary;
+
+    &:first-of-type { color: $color-primary; }
+    &:hover:not(:disabled) { background: $color-surface-hover; }
+    &:disabled { opacity: 0.5; }
+  }
+}
+
 // Presence Bar
 .PresenceBar {
   display: flex;

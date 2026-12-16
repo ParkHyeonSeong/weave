@@ -9,8 +9,8 @@ import ConfirmModal from '@/components/modal/ConfirmModal';
 import PageMoveModal from '@/components/modal/PageMoveModal';
 import useCollabProvider from '@/library/useCollabProvider';
 import useCollabEditBase from '@/library/useCollabEditBase';
-import { useUpdateBlocker } from '@/library/updateSafety';
-import useSaveBlocker from '@/hooks/useSaveBlocker';
+import useCanvasEditSave from './useCanvasEditSave';
+import CanvasSaveError from './CanvasSaveError';
 import CollabStatusBadge from '@/components/shared/CollabStatusBadge';
 import { collabStatusKey } from '@/library/collabDelivery';
 import { sanitizeHtml, sanitizeSvg } from '@/library/sanitize';
@@ -48,19 +48,8 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   const { canvasId, pageId } = router.query;
   const [page, setPage] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
-  const [editTitle, setEditTitle] = useState('');
   const [user, setUser] = useState(null);
-  // 'saved' | 'saving' | 'error' — HTML content REST 저장(5초 debounce)만 뜻한다. 연결·전달 상태는 따로 본다
-  const [saveStatus, setSaveStatus] = useState('saved');
-  const [titleQueued, setTitleQueued] = useState(false);
-  const trackSave = useSaveBlocker(pageId);
-  useUpdateBlocker('editing', isEditing);
-  useUpdateBlocker('saving', titleQueued || saveStatus === 'saving');
-  const titleTimerRef = useRef(null);
-  const htmlRef = useRef(null); // Typst 원문을 전부 지운 ''도 저장해야 한다.
   const contentRef = useRef(null);
-  const contentTimerRef = useRef(null);
-  const contentSeqRef = useRef(0);  // 마지막 content 변경 번호 — 늦게 끝난 앞 저장이 상태를 덮지 않게
   const stickyRef = useRef(null);
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -127,18 +116,17 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   const editBase = useCollabEditBase(provider, isEditing && canvasId && pageId ? `/canvases/${canvasId}/pages/${pageId}` : null, (data) => {
     const err = getError(data);
     showToast(errorText(err.code, err.category) ?? t('canvas.editOpenFailed'), 'error');
-    handleCloseEdit();
+    save.close();
   });
 
-  // 페이지 데이터 fetch
+  // 편집을 연달아 닫으면 첫 번째 조회가 마지막 저장 결과보다 늦게 도착할 수 있다.
+  const pageRead = useRef(0);
   const fetchPage = useCallback(async () => {
     if (!canvasId || !pageId) return;
+    const read = ++pageRead.current;
     try {
       const res = await axios.get(`/canvases/${canvasId}/pages/${pageId}`);
-      if (res.data.status) {
-        setPage(res.data.page);
-        setEditTitle(res.data.page.title);
-      }
+      if (read === pageRead.current && res.data.status) setPage(res.data.page);
     } catch {}
   }, [canvasId, pageId]);
 
@@ -146,7 +134,6 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   useEffect(() => {
     setPage(null);
     setTypstSvg(null);
-    setSaveStatus('saved');
   }, [pageId]);
 
   useEffect(() => {
@@ -236,94 +223,20 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
   // 배치 API로 최신 제목·상태 하이드레이션 + 탭 내 태스크/이슈 변경 이벤트 갱신
   useRefHydration(contentRef, [isEditing, page?.content], !isEditing && page?.type !== 'typst');
 
-  // 제목 변경 (debounced)
-  const handleTitleChange = (e) => {
-    const newTitle = e.target.value;
-    setEditTitle(newTitle);
-    setTitleQueued(true);
-    if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
-    titleTimerRef.current = setTimeout(async () => {
-      setTitleQueued(false);
-      if (newTitle && newTitle !== page?.title) {
-        try {
-          const res = await trackSave('title', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: newTitle }));
-          if (!res.data.status) return;
-          setPage((prev) => prev ? { ...prev, title: newTitle } : prev);
-          window.dispatchEvent(new CustomEvent('canvas:page_updated'));
-        } catch {}
-      }
-    }, 1000);
-  };
-
-  // HTML content 변경 시 debounced REST PATCH. 바뀐 순간부터 "저장 중" — 5초를 기다리는 동안 "저장됨"으로 두지 않는다.
-  // origin: 'editor' — 방 문서에서 뽑은 HTML이라는 표지. 없으면 서버가 편집기 밖 쓰기로 보고 편집 중에는 거절한다
-  const handleHtmlChange = (html) => {
-    htmlRef.current = html;
-    setSaveStatus('saving');
-    const seq = ++contentSeqRef.current;
-    if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    contentTimerRef.current = setTimeout(async () => {
-      try {
-        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: htmlRef.current, origin: 'editor' }));
-        if (seq === contentSeqRef.current) setSaveStatus(res.data.status ? 'saved' : 'error');
-      } catch {
-        if (seq === contentSeqRef.current) setSaveStatus('error');
-      }
-    }, 5000);
-  };
-
-  // Edit 모드 종료
-  const handleCloseEdit = useCallback(async () => {
-    // 서버 적용이 확인되지 않은 입력이 있으면 먼저 묻는다(취소하면 아무것도 바꾸지 않는다). 판단은 늘 추적기의 최신값
-    // (deliveryRef)으로 한다 — 이 함수는 저장을 기다린 뒤에도 이어지므로, 렌더 때 받은 pending은 그사이의 연결 끊김·
-    // 새 입력을 모른다. ⌘S도 여기로 온다.
-    const unconfirmed = () => deliveryRef.current.pending;
-    let askedAt = null;   // 확인을 받은 시점의 내용 — 그 뒤 새 입력이 생겼을 때만 파기 직전에 다시 묻는다
-    if (unconfirmed()) {
-      if (!window.confirm(t('collab.leaveConfirm'))) return;
-      askedAt = htmlRef.current;
-    }
-
-    // 남은 content 즉시 저장. 저장을 기다리는 사이 바뀐 내용은 한 번 더 저장한다(닫기 전 마지막 내용)
-    let saved = null;
-    let saveFailed = false;   // 마지막 저장 시도가 실패했나
-    for (let i = 0; i < 2 && htmlRef.current !== null && htmlRef.current !== saved; i++) {
-      saved = htmlRef.current;
-      try {
-        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { content: saved, origin: 'editor' }));
-        saveFailed = !res.data.status;
-      } catch {
-        saveFailed = true;
-      }
-    }
-
-    // 남은 title 즉시 저장
-    if (titleTimerRef.current) {
-      clearTimeout(titleTimerRef.current);
-      setTitleQueued(false);
-      if (editTitle && editTitle !== page?.title) {
-        try {
-          const res = await trackSave('title', axios.patch(`/canvases/${canvasId}/pages/${pageId}`, { title: editTitle }));
-          if (res.data.status) window.dispatchEvent(new CustomEvent('canvas:page_updated'));
-        } catch {}
-      }
-    }
-
-    // 문서를 파기하기 직전(이 아래로는 await가 없다)에 최신 상태로 다시 판단한다: 저장을 기다리는 사이 연결이 끊기고
-    // 확인되지 않은 새 입력이 생겼으면 묻는다. 취소하면 편집기·새 입력·그 입력의 저장 예약(debounce)을 그대로 둔다.
-    if (unconfirmed() && htmlRef.current !== askedAt && !window.confirm(t('collab.leaveConfirm'))) return;
-    if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    // 저장을 시도한 닫기만 다음 편집의 문구를 정한다(편집기가 들어올 때 변경을 알리지 않으면 새 입력 전까지 그대로
-    // 보인다): 성공 → saved, 실패 → error. 번호를 넘겨, 닫기 전에 날아간 저장이 늦게 끝나도 그 결과를 덮지 않게 한다.
-    // 저장 요청이 없던 닫기는 문구를 바꾸지 않는다 — 앞선 저장 실패를 "저장됨"으로 가리지 않는다.
-    if (saved !== null) {
-      contentSeqRef.current++;
-      setSaveStatus(saveFailed ? 'error' : 'saved');
-    }
-    htmlRef.current = null;
-    setIsEditing(false);
-    fetchPage();
-  }, [canvasId, pageId, editTitle, page?.title, fetchPage, deliveryRef, t, trackSave]);
+  const save = useCanvasEditSave({
+    url: isEditing && canvasId && pageId ? `/canvases/${canvasId}/pages/${pageId}` : null,
+    savedTitle: page?.title,
+    deliveryRef,
+    onClose: () => {
+      setIsEditing(false);
+      fetchPage();
+    },
+    onTitleSaved: title => {
+      pageRead.current++;
+      setPage(prev => prev ? { ...prev, title } : prev);
+      window.dispatchEvent(new CustomEvent('canvas:page_updated'));
+    },
+  });
 
   // 너비 모드 토글
   const toggleWideMode = async () => {
@@ -449,7 +362,6 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
               name: remote.updated_by_name || remote.created_by_name || t('canvas.page.someone'),
               reload: () => {
                 setPage(remote);
-                setEditTitle(remote.title);
                 setUpdateToast(null);
               },
             });
@@ -511,7 +423,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
       if (isEditing) {
         if ((e.metaKey || e.ctrlKey) && e.key === 's') {
           e.preventDefault();
-          handleCloseEdit();
+          save.close();
         }
       } else {
         // input/textarea/contenteditable 에서는 무시
@@ -526,15 +438,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isEditing, handleCloseEdit]);
-
-  // Cleanup timers
-  useEffect(() => {
-    return () => {
-      if (titleTimerRef.current) clearTimeout(titleTimerRef.current);
-      if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    };
-  }, []);
+  }, [isEditing, save.close]);
 
   if (!page) return null;
 
@@ -555,7 +459,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
                 <CollabStatusBadge connection={connection} pending={pending} />
               ) : (
                 <span className="CanvasPageView__SaveStatus">
-                  {saveStatus === 'saved' ? t('canvas.status.saved') : saveStatus === 'saving' ? t('common.state.saving') : t('canvas.status.saveFailed')}
+                  {save.error ? t('canvas.status.saveFailed') : save.saving ? t('common.state.saving') : t('canvas.status.saved')}
                 </span>
               )}
             </div>
@@ -577,7 +481,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
               </button>
               <button
                 className="CanvasPageView__ActionBtn CanvasPageView__ActionBtn--secondary"
-                onClick={handleCloseEdit}
+                onClick={save.close}
               >
                 <X size={15} />
                 {t('common.actions.close')}
@@ -686,13 +590,14 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
         )}
       </div>
 
+      {isEditing && <CanvasSaveError save={save} />}
       {/* 제목 */}
       <div className="CanvasPageView__TitleArea">
         {isEditing ? (
           <input
             className="CanvasPageView__TitleInput"
-            value={editTitle}
-            onChange={handleTitleChange}
+            value={save.title ?? page.title ?? ''}
+            onChange={event => save.changeTitle(event.target.value)}
             placeholder={t('canvas.page.titlePlaceholder')}
           />
         ) : (
@@ -720,7 +625,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
                 provider={provider}
                 initialContent={editBase.content || ''}
                 hasExistingYjsState={!!editBase.yjs_state}
-                onContentChange={handleHtmlChange}
+                onContentChange={save.changeContent}
                 pageTitle={page.title}
               />
             ) : (
@@ -730,7 +635,7 @@ export default function CanvasPageView({ onRefClick, onClosePreview }) {
                 canvasId={Number(canvasId)}
                 initialContent={editBase.content || ''}
                 hasExistingYjsState={!!editBase.yjs_state}
-                onHtmlChange={handleHtmlChange}
+                onHtmlChange={save.changeContent}
               />
             )
           ) : (

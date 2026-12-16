@@ -548,6 +548,12 @@ const en = {
     status: {
       saved: 'Saved',
       saveFailed: "Couldn't save",
+      titleFailed: "Couldn't save the title.",
+      contentFailed: "Couldn't save the content.",
+      bothFailed: "Couldn't save the title or content.",
+      retry: 'Retry and close',
+      leave: 'Leave without saving',
+      leaveConfirm: 'Unsaved changes may be lost. Changes already shared with others will remain. Leave anyway?',
     },
     connecting: 'Connecting…',
     editOpenFailed: "Couldn't open the editor. Please try again in a moment.",

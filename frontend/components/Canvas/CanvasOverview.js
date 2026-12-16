@@ -6,8 +6,8 @@ import { Pencil, X, Wifi, WifiOff, Loader, Copy } from 'lucide-react';
 import { axios } from '@/library/_axios';
 import useCollabProvider from '@/library/useCollabProvider';
 import useCollabEditBase from '@/library/useCollabEditBase';
-import { useUpdateBlocker } from '@/library/updateSafety';
-import useSaveBlocker from '@/hooks/useSaveBlocker';
+import useCanvasEditSave from './useCanvasEditSave';
+import CanvasSaveError from './CanvasSaveError';
 import CollabStatusBadge from '@/components/shared/CollabStatusBadge';
 import { collabStatusKey } from '@/library/collabDelivery';
 import { sanitizeHtml } from '@/library/sanitize';
@@ -42,14 +42,6 @@ export default function CanvasOverview() {
   const [overview, setOverview] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [user, setUser] = useState(null);
-  // 'saved' | 'saving' | 'error' — HTML content REST 저장(5초 debounce)만 뜻한다. 연결·전달 상태는 따로 본다
-  const [saveStatus, setSaveStatus] = useState('saved');
-  const trackSave = useSaveBlocker(canvasId);
-  useUpdateBlocker('editing', isEditing);
-  useUpdateBlocker('saving', saveStatus === 'saving');
-  const htmlRef = useRef(null);
-  const contentTimerRef = useRef(null);
-  const contentSeqRef = useRef(0);  // 마지막 content 변경 번호 — 늦게 끝난 앞 저장이 상태를 덮지 않게
   const contentRef = useRef(null);
 
   // Header appearance popover
@@ -71,15 +63,17 @@ export default function CanvasOverview() {
     } catch {}
   };
 
+  const overviewRead = useRef(0);
   const fetchOverview = useCallback(async () => {
     if (!canvasId) return;
+    const read = ++overviewRead.current;
     try {
       const res = await axios.get(`/canvases/${canvasId}/pages`);
-      if (res.data.status) {
+      if (read === overviewRead.current && res.data.status) {
         const ov = res.data.pages.find((p) => p.type === 'overview');
         if (ov) {
           const detail = await axios.get(`/canvases/${canvasId}/pages/${ov.page_id}`);
-          if (detail.data.status) {
+          if (read === overviewRead.current && detail.data.status) {
             setOverview(detail.data.page);
           }
         }
@@ -112,7 +106,7 @@ export default function CanvasOverview() {
   const editBase = useCollabEditBase(provider, isEditing && overview?.page_id ? `/canvases/${canvasId}/pages/${overview.page_id}` : null, (data) => {
     const err = getError(data);
     showToast(errorText(err.code, err.category) ?? t('canvas.editOpenFailed'), 'error');
-    handleCloseEdit();
+    save.close();
   });
 
   // 개요가 먼저 도착해도 캔버스 정보까지 있어야 본문이 마운트된다.
@@ -173,70 +167,17 @@ export default function CanvasOverview() {
   useRefHydration(contentRef, [overview?.content], readingOverview);
   useMathHydration(contentRef, [overview?.content], readingOverview);
 
-  const handleHtmlChange = (html) => {
-    htmlRef.current = html;
-    setSaveStatus('saving');
-    const seq = ++contentSeqRef.current;
-    if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    contentTimerRef.current = setTimeout(async () => {
-      if (!overview) return;
-      try {
-        // origin: 'editor' — 편집기 저장 표지(CanvasPageView.handleHtmlChange와 같다)
-        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
-          content: htmlRef.current,
-          origin: 'editor',
-        }));
-        if (seq === contentSeqRef.current) setSaveStatus(res.data.status ? 'saved' : 'error');
-      } catch {
-        if (seq === contentSeqRef.current) setSaveStatus('error');
-      }
-    }, 5000);
-  };
-
   // overview 본문(저장 HTML)을 markdown으로 클립보드 복사 — CanvasPageView와 동일 패턴
   const handleCopyMarkdown = () => copyAsMarkdown(overview.content, buildCanvasEditorExtensions());
 
-  const handleCloseEdit = async () => {
-    // CanvasPageView.handleCloseEdit와 같은 규칙: 확인 안 된 입력이 있으면 먼저 묻고, 남은 내용을 저장한 뒤 문서를
-    // 파기하기 직전에 추적기의 최신값(deliveryRef)으로 다시 판단한다. 취소하면 편집기·새 입력·저장 예약을 그대로 둔다.
-    const unconfirmed = () => deliveryRef.current.pending;
-    let askedAt = null;
-    if (unconfirmed()) {
-      if (!window.confirm(t('collab.leaveConfirm'))) return;
-      askedAt = htmlRef.current;
-    }
-    let saved = null;
-    let saveFailed = false;   // 마지막 저장 시도가 실패했나
-    for (let i = 0; i < 2 && htmlRef.current !== null && htmlRef.current !== saved; i++) {
-      saved = htmlRef.current;
-      try {
-        const res = await trackSave('content', axios.patch(`/canvases/${canvasId}/pages/${overview.page_id}`, {
-          content: saved,
-          origin: 'editor',
-        }));
-        saveFailed = !res.data.status;
-      } catch {
-        saveFailed = true;
-      }
-    }
-    if (unconfirmed() && htmlRef.current !== askedAt && !window.confirm(t('collab.leaveConfirm'))) return;
-    if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    // 저장을 시도한 닫기만 다음 편집의 문구를 정하고(성공 saved·실패 error), 닫기 전에 날아간 저장이 늦게 끝나도 덮지
-    // 않는다. 저장 요청이 없던 닫기는 문구를 바꾸지 않는다(CanvasPageView와 같다).
-    if (saved !== null) {
-      contentSeqRef.current++;
-      setSaveStatus(saveFailed ? 'error' : 'saved');
-    }
-    htmlRef.current = null;
-    setIsEditing(false);
-    fetchOverview();
-  };
-
-  useEffect(() => {
-    return () => {
-      if (contentTimerRef.current) clearTimeout(contentTimerRef.current);
-    };
-  }, []);
+  const save = useCanvasEditSave({
+    url: isEditing && overview?.page_id ? `/canvases/${canvasId}/pages/${overview.page_id}` : null,
+    deliveryRef,
+    onClose: () => {
+      setIsEditing(false);
+      fetchOverview();
+    },
+  });
 
   if (!canvas) return null;
 
@@ -285,13 +226,13 @@ export default function CanvasOverview() {
                     <CollabStatusBadge connection={connection} pending={pending} />
                   ) : (
                     <span className="CanvasOverview__SaveStatus">
-                      {saveStatus === 'saved' ? t('canvas.status.saved') : saveStatus === 'saving' ? t('common.state.saving') : t('canvas.status.saveFailed')}
+                      {save.error ? t('canvas.status.saveFailed') : save.saving ? t('common.state.saving') : t('canvas.status.saved')}
                     </span>
                   )}
                 </div>
                 <div className="CanvasOverview__OverviewActions">
                   <PresenceBar users={connectedUsers} currentUserId={user?.user_id} />
-                  <button className="CanvasOverview__OverviewBtn" onClick={handleCloseEdit}>
+                  <button className="CanvasOverview__OverviewBtn" onClick={save.close}>
                     <X size={15} />
                     {t('common.actions.close')}
                   </button>
@@ -315,6 +256,7 @@ export default function CanvasOverview() {
             )}
           </div>
 
+          {isEditing && <CanvasSaveError save={save} />}
           <div className="CanvasOverview__OverviewBody">
             {isEditing ? (
               ydoc && provider && editBase ? (
@@ -324,7 +266,7 @@ export default function CanvasOverview() {
                   canvasId={Number(canvasId)}
                   initialContent={editBase.content || ''}
                   hasExistingYjsState={!!editBase.yjs_state}
-                  onHtmlChange={handleHtmlChange}
+                  onHtmlChange={save.changeContent}
                 />
               ) : (
                 <div className="CanvasOverview__Loading">{t('canvas.connecting')}</div>

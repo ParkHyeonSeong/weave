@@ -547,6 +547,12 @@ const ko = {
     status: {
       saved: '저장됨',
       saveFailed: '저장 실패',
+      titleFailed: '제목을 저장하지 못했어요.',
+      contentFailed: '본문을 저장하지 못했어요.',
+      bothFailed: '제목과 본문을 저장하지 못했어요.',
+      retry: '다시 저장하고 닫기',
+      leave: '저장하지 않고 나가기',
+      leaveConfirm: '저장하지 못한 변경사항은 사라질 수 있어요. 이미 다른 사람에게 전달된 변경은 그대로 남아요. 그래도 나갈까요?',
     },
     connecting: '연결 중…',
     editOpenFailed: '편집기를 열지 못했습니다. 잠시 후 다시 시도해 주세요.',

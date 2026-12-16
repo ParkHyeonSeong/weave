@@ -101,8 +101,7 @@ function canvasSetup(query) {
     '/canvases/3/pages/9': { status: true, page: { page_id: 9, type: query.pageId ? 'doc' : 'overview', title: 'P', content: '<p>old</p>' } },
   }[u] || { status: false });
 }
-// Canvas는 한 컴포넌트에 content 저장 호출부가 **둘**이다 — 디바운스 writer와 Close writer.
-// 하나의 drive로 묶으면 Close만 변형한 mutation이 살아남는다(실측 13/13 PASS). 반드시 분리한다.
+// 캔버스는 자동 저장과 편집 종료가 같은 본문을 보내는지 각 진입점에서 확인한다.
 const canvasEnterEdit = async (El, query) => {
   canvasSetup(query);
   await mount(<El />);
@@ -115,12 +114,10 @@ const canvasDriveDebounce = async (El, query) => {
   await canvasEnterEdit(El, query);
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });   // 디바운스 만료
 };
-// Close writer — **타이머를 전혀 진행시키지 않는다.** handleCloseEdit이 axios.patch를 직접
-// await한 뒤에야 clearTimeout하므로, 디바운스 5초가 오기 전에 저장이 나간다.
-// 이 행이 "5초 이전에도 payload가 sanitize되지 않는다"를 고정한다(실측 drive 14~15ms).
+// 자동 저장 타이머가 만료되기 전에 편집을 끝내도 같은 본문이 전송되어야 한다.
 const canvasDriveClose = async (El, query) => {
   await canvasEnterEdit(El, query);
-  await click(btn('Close'));    // 실측: 두 컴포넌트 모두 유일 매치이며 handleCloseEdit에 걸린다
+  await click(btn('Close'));
   await tick();
 };
 
